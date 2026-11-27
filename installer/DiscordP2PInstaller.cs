@@ -15,13 +15,16 @@ namespace DiscordP2PInstaller
 {
     public class InstallerForm : Form
     {
+        private const string AppVersion = "2.0.0";
         private const string RepoSlug = "MVP-Savyn/DiscordP2P";
         private const string StandaloneUrl = "https://github.com/" + RepoSlug + "/releases/latest/download/DiscordP2P-Standalone.exe";
         private const string VencordBundleUrl = "https://github.com/" + RepoSlug + "/releases/latest/download/DiscordP2P-Vencord-Bundle.zip";
         private const string WebUrl = "https://mvp-savyn.github.io/DiscordP2P/";
+        private const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DiscordP2P";
 
         private CheckBox chkStandalone;
         private CheckBox chkContextMenu;
+        private CheckBox chkAutostart;
         private CheckBox chkVencord;
         private Button btnInstall;
         private Button btnUninstall;
@@ -31,10 +34,10 @@ namespace DiscordP2PInstaller
         private Label lblStatus;
         private bool busy;
 
-        public InstallerForm()
+        public InstallerForm(bool autoUninstall)
         {
-            Text = "DiscordP2P — Instalador Windows";
-            Size = new Size(620, 565);
+            Text = "DiscordP2P v" + AppVersion + " — Instalador Windows";
+            Size = new Size(620, 595);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -52,9 +55,21 @@ namespace DiscordP2PInstaller
             };
             Controls.Add(lblTitle);
 
+            var lblVer = new Label
+            {
+                Text = "v" + AppVersion + " · RUST NATIVO",
+                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(134, 239, 172),
+                BackColor = Color.FromArgb(16, 42, 30),
+                Location = new Point(192, 27),
+                Padding = new Padding(6, 3, 6, 3),
+                AutoSize = true
+            };
+            Controls.Add(lblVer);
+
             var lblSub = new Label
             {
-                Text = "Envía archivos sin límite (0 €) · Reproductor mpv · Watch Together! · Rich Presence TMDb",
+                Text = "Archivos sin límite (0 €) · Reproductor mpv · Watch Together! · Rich Presence TMDb",
                 Font = new Font("Segoe UI", 9.1f),
                 ForeColor = Color.FromArgb(148, 163, 184),
                 Location = new Point(28, 54),
@@ -62,12 +77,12 @@ namespace DiscordP2PInstaller
             };
             Controls.Add(lblSub);
 
-            // Card 1: Standalone (Sin Vencord)
-            var card1 = MakeCard(26, 90, 552, 116);
+            // Card 1: Standalone Rust System Tray App
+            var card1 = MakeCard(26, 90, 552, 144);
             chkStandalone = new CheckBox
             {
-                Text = "App Independiente (Sin Vencord — 100% ToS Safe)",
-                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                Text = "App en 2º plano sin Vencord (Rust · 0 terminales · System Tray)",
+                Font = new Font("Segoe UI", 10.2f, FontStyle.Bold),
                 ForeColor = Color.White,
                 Checked = true,
                 Location = new Point(16, 12),
@@ -75,9 +90,9 @@ namespace DiscordP2PInstaller
             };
             var lblCard1 = new Label
             {
-                Text = "No modifica Discord. Panel web local, Cloudflare/Litterbox (1h–72h)/Gofile,\nreproductor mpv + Watch Together! y Rich Presence oficial por Discord IPC.",
+                Text = "100% ToS Safe (no modifica Discord). Motor nativo en Rust (~4 MB, ~10 MB RAM),\nicono junto al reloj, Cloudflare/Litterbox (1h–72h)/Gofile y Rich Presence IPC.",
                 ForeColor = Color.FromArgb(156, 163, 175),
-                Location = new Point(36, 40),
+                Location = new Point(36, 38),
                 Size = new Size(500, 36)
             };
             chkContextMenu = new CheckBox
@@ -85,21 +100,34 @@ namespace DiscordP2PInstaller
                 Text = "Añadir «Compartir con DiscordP2P» al clic derecho de Windows",
                 ForeColor = Color.FromArgb(0, 212, 255),
                 Checked = true,
-                Location = new Point(36, 82),
+                Location = new Point(36, 80),
                 AutoSize = true
             };
-            chkStandalone.CheckedChanged += (s, e) => chkContextMenu.Enabled = chkStandalone.Checked;
+            chkAutostart = new CheckBox
+            {
+                Text = "Iniciar silenciosamente en segundo plano al encender Windows",
+                ForeColor = Color.FromArgb(203, 213, 225),
+                Checked = true,
+                Location = new Point(36, 108),
+                AutoSize = true
+            };
+            chkStandalone.CheckedChanged += (s, e) =>
+            {
+                chkContextMenu.Enabled = chkStandalone.Checked;
+                chkAutostart.Enabled = chkStandalone.Checked;
+            };
             card1.Controls.Add(chkStandalone);
             card1.Controls.Add(lblCard1);
             card1.Controls.Add(chkContextMenu);
+            card1.Controls.Add(chkAutostart);
             Controls.Add(card1);
 
             // Card 2: Vencord Plugin
-            var card2 = MakeCard(26, 216, 552, 96);
+            var card2 = MakeCard(26, 244, 552, 96);
             chkVencord = new CheckBox
             {
-                Text = "Plugin integrado dentro de Discord (Vencord)",
-                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                Text = "Plugin integrado dentro de Discord (Vencord 1-clic)",
+                Font = new Font("Segoe UI", 10.2f, FontStyle.Bold),
                 ForeColor = Color.White,
                 Checked = false,
                 Location = new Point(16, 12),
@@ -118,16 +146,16 @@ namespace DiscordP2PInstaller
 
             lblStatus = new Label
             {
-                Text = "Elige las opciones que quieras y pulsa Instalar ahora.",
+                Text = "Registrado oficialmente en Configuración → Aplicaciones instaladas de Windows.",
                 ForeColor = Color.FromArgb(203, 213, 225),
-                Location = new Point(28, 324),
+                Location = new Point(28, 352),
                 Size = new Size(550, 20)
             };
             Controls.Add(lblStatus);
 
             progressBar = new ProgressBar
             {
-                Location = new Point(26, 348),
+                Location = new Point(26, 376),
                 Size = new Size(552, 14),
                 Minimum = 0,
                 Maximum = 100
@@ -136,7 +164,7 @@ namespace DiscordP2PInstaller
 
             txtLog = new TextBox
             {
-                Location = new Point(26, 372),
+                Location = new Point(26, 400),
                 Size = new Size(552, 94),
                 Multiline = true,
                 ReadOnly = true,
@@ -151,7 +179,7 @@ namespace DiscordP2PInstaller
             btnInstall = new Button
             {
                 Text = "Instalar / Actualizar",
-                Location = new Point(26, 478),
+                Location = new Point(26, 506),
                 Size = new Size(210, 38),
                 BackColor = Color.FromArgb(0, 180, 230),
                 ForeColor = Color.FromArgb(5, 8, 12),
@@ -166,7 +194,7 @@ namespace DiscordP2PInstaller
             btnUninstall = new Button
             {
                 Text = "Desinstalar",
-                Location = new Point(248, 478),
+                Location = new Point(248, 506),
                 Size = new Size(140, 38),
                 BackColor = Color.FromArgb(30, 36, 48),
                 ForeColor = Color.FromArgb(248, 113, 113),
@@ -181,7 +209,7 @@ namespace DiscordP2PInstaller
             btnWeb = new Button
             {
                 Text = "Web / Ayuda",
-                Location = new Point(448, 478),
+                Location = new Point(448, 506),
                 Size = new Size(130, 38),
                 BackColor = Color.FromArgb(22, 28, 38),
                 ForeColor = Color.FromArgb(203, 213, 225),
@@ -192,6 +220,11 @@ namespace DiscordP2PInstaller
             btnWeb.FlatAppearance.BorderColor = Color.FromArgb(45, 55, 72);
             btnWeb.Click += (s, e) => Process.Start(new ProcessStartInfo(WebUrl) { UseShellExecute = true });
             Controls.Add(btnWeb);
+
+            if (autoUninstall)
+            {
+                Shown += async (s, e) => await RunUninstallAsync();
+            }
         }
 
         private Panel MakeCard(int x, int y, int w, int h)
@@ -234,6 +267,7 @@ namespace DiscordP2PInstaller
             chkStandalone.Enabled = !value;
             chkVencord.Enabled = !value;
             chkContextMenu.Enabled = !value && chkStandalone.Checked;
+            chkAutostart.Enabled = !value && chkStandalone.Checked;
         }
 
         private static string GetInstallDir()
@@ -249,7 +283,7 @@ namespace DiscordP2PInstaller
             string tmp = destPath + ".tmp";
             using (var wc = new WebClient())
             {
-                wc.Headers.Add("User-Agent", "DiscordP2P-Installer/1.1");
+                wc.Headers.Add("User-Agent", "DiscordP2P-Installer/" + AppVersion);
                 wc.DownloadProgressChanged += (s, e) =>
                 {
                     int mapped = startPct + (int)((endPct - startPct) * (e.ProgressPercentage / 100.0));
@@ -296,6 +330,49 @@ namespace DiscordP2PInstaller
         private static void RemoveContextMenu()
         {
             try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\DiscordP2P", false); } catch { }
+        }
+
+        private static void SetAutostart(string exePath, bool enabled)
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+            {
+                if (enabled)
+                    key.SetValue("DiscordP2P", "\"" + exePath + "\" --silent");
+                else
+                    key.DeleteValue("DiscordP2P", false);
+            }
+        }
+
+        private static void RegisterWindowsUninstallEntry(string installDir, string iconExePath, string uninstallerPath)
+        {
+            long totalBytes = 0;
+            try
+            {
+                foreach (var f in Directory.GetFiles(installDir, "*", SearchOption.AllDirectories))
+                {
+                    totalBytes += new FileInfo(f).Length;
+                }
+            }
+            catch { }
+
+            using (var key = Registry.CurrentUser.CreateSubKey(UninstallRegKey))
+            {
+                key.SetValue("DisplayName", "DiscordP2P");
+                key.SetValue("DisplayVersion", AppVersion);
+                key.SetValue("Publisher", "MVP-Savyn");
+                key.SetValue("InstallLocation", installDir);
+                key.SetValue("DisplayIcon", iconExePath);
+                key.SetValue("UninstallString", "\"" + uninstallerPath + "\" --uninstall");
+                key.SetValue("URLInfoAbout", WebUrl);
+                key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                key.SetValue("EstimatedSize", (int)Math.Max(1024, totalBytes / 1024), RegistryValueKind.DWord);
+            }
+        }
+
+        private static void RemoveWindowsUninstallEntry()
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegKey, false); } catch { }
         }
 
         private static List<string> FindDiscordResourceDirs()
@@ -431,20 +508,20 @@ namespace DiscordP2PInstaller
             {
                 if (chkStandalone.Checked)
                 {
-                    Log("Descargando DiscordP2P-Standalone.exe (sin Vencord)...");
+                    Log("Descargando DiscordP2P-Standalone.exe (Rust nativo, sin terminal)...");
                     string exePath = Path.Combine(installDir, "DiscordP2P-Standalone.exe");
                     foreach (var p in Process.GetProcessesByName("DiscordP2P-Standalone"))
                     {
                         try { p.Kill(); p.WaitForExit(2000); } catch { }
                     }
-                    await DownloadFileAsync(StandaloneUrl, exePath, 5, chkVencord.Checked ? 55 : 88);
+                    await DownloadFileAsync(StandaloneUrl, exePath, 5, chkVencord.Checked ? 55 : 86);
                     installedStandaloneExe = exePath;
 
                     Log("Creando accesos directos en Escritorio y Menú Inicio...");
                     string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DiscordP2P.lnk");
                     string startMenuLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "DiscordP2P.lnk");
-                    CreateShortcut(desktopLnk, exePath, "DiscordP2P Standalone — Envía archivos sin límite");
-                    CreateShortcut(startMenuLnk, exePath, "DiscordP2P Standalone — Envía archivos sin límite");
+                    CreateShortcut(desktopLnk, exePath, "DiscordP2P — Envía archivos sin límite");
+                    CreateShortcut(startMenuLnk, exePath, "DiscordP2P — Envía archivos sin límite");
 
                     if (chkContextMenu.Checked)
                     {
@@ -455,7 +532,9 @@ namespace DiscordP2PInstaller
                     {
                         RemoveContextMenu();
                     }
-                    Log("App Independiente instalada en " + exePath);
+
+                    SetAutostart(exePath, chkAutostart.Checked);
+                    Log(chkAutostart.Checked ? "Inicio silencioso con Windows activado." : "Inicio con Windows desactivado.");
                 }
 
                 if (chkVencord.Checked)
@@ -469,7 +548,7 @@ namespace DiscordP2PInstaller
                     Log("Descargando bundle precompilado de Vencord + DiscordP2P...");
                     string zipPath = Path.Combine(installDir, "DiscordP2P-Vencord-Bundle.zip");
                     string distDir = Path.Combine(installDir, "vencord-dist");
-                    await DownloadFileAsync(VencordBundleUrl, zipPath, chkStandalone.Checked ? 60 : 10, 85);
+                    await DownloadFileAsync(VencordBundleUrl, zipPath, chkStandalone.Checked ? 60 : 10, 86);
 
                     Log("Extrayendo bundle...");
                     if (Directory.Exists(distDir)) Directory.Delete(distDir, true);
@@ -509,6 +588,16 @@ namespace DiscordP2PInstaller
                     Log("Plugin DiscordP2P activado en Vencord.");
                 }
 
+                // Register official Windows Installed Apps entry & copy uninstaller
+                string uninstallerPath = Path.Combine(installDir, "DiscordP2P-Uninstall.exe");
+                string selfExe = Application.ExecutablePath;
+                if (!string.Equals(selfExe, uninstallerPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Copy(selfExe, uninstallerPath, true); } catch { }
+                }
+                RegisterWindowsUninstallEntry(installDir, installedStandaloneExe ?? uninstallerPath, uninstallerPath);
+                Log("Registrado en Configuración → Aplicaciones instaladas de Windows.");
+
                 SetProgress(100);
                 Log("¡Instalación completada con éxito!");
 
@@ -524,7 +613,7 @@ namespace DiscordP2PInstaller
                 if (installedStandaloneExe != null)
                 {
                     var launch = MessageBox.Show(
-                        "¡Instalación completada!\n\n¿Quieres abrir DiscordP2P Standalone ahora?",
+                        "¡Instalación completada!\n\nDiscordP2P funciona en segundo plano (sin terminal) con un icono junto al reloj.\n¿Quieres iniciarlo ahora?",
                         "DiscordP2P Instalado",
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Information
@@ -558,7 +647,7 @@ namespace DiscordP2PInstaller
         {
             if (busy) return;
             var confirm = MessageBox.Show(
-                "¿Deseas desinstalar DiscordP2P (App independiente, accesos directos, clic derecho y parche en Discord)?",
+                "¿Deseas desinstalar DiscordP2P (App en 2º plano, inicio con Windows, accesos directos, clic derecho y parche en Discord)?",
                 "Desinstalar DiscordP2P",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question
@@ -571,12 +660,14 @@ namespace DiscordP2PInstaller
 
             try
             {
-                Log("Cerrando procesos...");
+                Log("Cerrando procesos de DiscordP2P...");
                 foreach (var p in Process.GetProcessesByName("DiscordP2P-Standalone"))
                 {
                     try { p.Kill(); p.WaitForExit(2000); } catch { }
                 }
                 RemoveContextMenu();
+                SetAutostart("", false);
+                RemoveWindowsUninstallEntry();
 
                 string desktopLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "DiscordP2P.lnk");
                 string startMenuLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "DiscordP2P.lnk");
@@ -603,9 +694,22 @@ namespace DiscordP2PInstaller
                 }
 
                 string installDir = GetInstallDir();
+                string selfExe = Application.ExecutablePath;
                 if (Directory.Exists(installDir))
                 {
-                    Directory.Delete(installDir, true);
+                    if (selfExe.StartsWith(installDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Schedule self-cleanup after exit
+                        Process.Start(new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & rd /s /q \"" + installDir + "\"")
+                        {
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        });
+                    }
+                    else
+                    {
+                        Directory.Delete(installDir, true);
+                    }
                 }
 
                 SetProgress(100);
@@ -613,11 +717,15 @@ namespace DiscordP2PInstaller
                 MessageBox.Show(
                     restoredAny
                         ? "DiscordP2P desinstalado y Discord restaurado al estado original."
-                        : "DiscordP2P Standalone desinstalado correctamente.",
+                        : "DiscordP2P desinstalado correctamente.",
                     "Desinstalación completa",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information
                 );
+                if (selfExe.StartsWith(installDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    Application.Exit();
+                }
             }
             catch (Exception ex)
             {
@@ -631,12 +739,21 @@ namespace DiscordP2PInstaller
         }
 
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+            bool autoUninstall = false;
+            if (args != null)
+            {
+                foreach (var a in args)
+                {
+                    if (string.Equals(a, "--uninstall", StringComparison.OrdinalIgnoreCase))
+                        autoUninstall = true;
+                }
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new InstallerForm());
+            Application.Run(new InstallerForm(autoUninstall));
         }
     }
 }

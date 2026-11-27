@@ -1,6 +1,8 @@
 # Local Vencord checkout & release artifacts (kept out of git source)
 Vencord/
 release-out/
+rust-standalone/target/
+rust-standalone/assets/
 
 # Dependencies & build artifacts
 node_modules/

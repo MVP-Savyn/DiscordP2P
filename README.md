@@ -2,8 +2,8 @@
 
 Comparte archivos gigantes en **Discord** 100% gratis (`0 €`, sin cuentas ni servidores de pago) con **Cloudflare Tunnel efímero** (caduca automáticamente al reiniciar), **reproductor web minimalista estilo mpv** sin pérdida de calidad, **Watch Together!** con pistas independientes por persona, **Litterbox (`1h` / `12h` / `24h` / `72h`)**, **Gofile**, **Rich Presence con carátulas TMDb** y **avisos automáticos de actualización**.
 
-Funciona de **dos formas** desde el mismo instalador:
-1. **App Independiente (Sin Vencord — 100% ToS Safe):** no modifica Discord. Panel web local + clic derecho en Windows (`Compartir con DiscordP2P`) + Rich Presence oficial por Discord IPC.
+Funciona de **dos formas** desde el mismo instalador (registrado oficialmente en **Configuración → Aplicaciones instaladas** de Windows):
+1. **App en 2º plano sin Vencord (Rust nativo · 3,4 MB · ~15 MB RAM · 100% ToS Safe):** cero ventanas de consola, icono en la bandeja del sistema (junto al reloj), inicio silencioso con Windows, clic derecho (`Compartir con DiscordP2P`) y Rich Presence oficial por Discord IPC.
 2. **Plugin integrado en Discord (Vencord):** arrastra archivos grandes directo al chat, con aviso nativo de nuevas versiones dentro de Discord.
 
 🌐 **Web interactiva:** https://mvp-savyn.github.io/DiscordP2P/  
@@ -13,10 +13,10 @@ Funciona de **dos formas** desde el mismo instalador:
 
 ## Descarga rápida (Windows — Sin Node ni Git)
 
-- **[DiscordP2P-Installer.exe](https://github.com/MVP-Savyn/DiscordP2P/releases/latest/download/DiscordP2P-Installer.exe)** *(Recomendado)*  
-  Instalador gráfico 1-clic que permite instalar la **App Independiente (sin Vencord)** y/o el **Plugin de Vencord precompilado**, además de actualizar o desinstalar limpiamente.
-- **[DiscordP2P-Standalone.exe](https://github.com/MVP-Savyn/DiscordP2P/releases/latest/download/DiscordP2P-Standalone.exe)**  
-  Versión portátil de un solo archivo sin instalación ni modificaciones a Discord.
+- **[DiscordP2P-Installer.exe](https://github.com/MVP-Savyn/DiscordP2P/releases/latest/download/DiscordP2P-Installer.exe)** *(Recomendado — ~30 KB)*  
+  Instalador nativo de Windows (con registro en *Aplicaciones instaladas*): permite instalar la **App Rust en segundo plano (sin Vencord)** y/o el **Plugin de Vencord precompilado**, además de actualizar o desinstalar limpiamente.
+- **[DiscordP2P-Standalone.exe](https://github.com/MVP-Savyn/DiscordP2P/releases/latest/download/DiscordP2P-Standalone.exe)** *(Portátil — 3,4 MB)*  
+  Ejecutable nativo en Rust de un solo archivo: cero terminales, icono junto al reloj, sin instalación ni modificaciones a Discord.
 
 ---
 
