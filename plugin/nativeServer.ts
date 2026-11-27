@@ -35,7 +35,7 @@ import type { BridgeReadRequest, ShareRecord, TunnelState } from "./types";
 const BRIDGE_CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB slices for renderer File IPC bridge
 const CRAWLER_UA_RE = /(Discordbot|Slackbot|Twitterbot|facebookexternalhit|WhatsApp|TelegramBot|LinkedInBot)/i;
 const QUICK_TUNNEL_URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com\b/i;
-const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|ogv)$/i;
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|ogv|avi|ts|m2ts)$/i;
 const OG_VIDEO_MAX_BYTES = 200 * 1024 * 1024; // 200 MB safety cap for Discordbot video embeds
 const OG_VIDEO_MAX_DURATION_SEC = 20 * 60; // < 20 minutes
 
@@ -63,6 +63,7 @@ let hideFilenameInCrawlerPreview = true;
 
 const sharesById = new Map<string, ShareRecord>();
 const sharesByToken = new Map<string, ShareRecord>();
+const activeFfmpegProcs = new Set<ChildProcess>();
 
 // IPC bridge queue for drag-and-dropped Files without disk path (bypasses Discord CSP)
 interface PendingBridgeRead {
@@ -301,7 +302,12 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
     };
 
     if (share.filePath) {
-        const stream = fs.createReadStream(share.filePath, { start: range.start, end: range.end });
+        res.socket?.setNoDelay(true);
+        const stream = fs.createReadStream(share.filePath, {
+            start: range.start,
+            end: range.end,
+            highWaterMark: 256 * 1024
+        });
         stream.on("data", chunk => {
             share.bytesServed += chunk.length;
         });
@@ -579,22 +585,28 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
             "Cache-Control": "no-store",
             "X-Accel-Buffering": "no"
         });
+        res.socket?.setNoDelay(true);
         res.flushHeaders();
 
         const proc = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-        res.on("close", () => {
+        activeFfmpegProcs.add(proc);
+        const cleanupProc = () => {
+            activeFfmpegProcs.delete(proc);
             if (!proc.killed) {
                 try { proc.kill("SIGKILL"); } catch { /* ignore */ }
             }
-        });
+        };
+        res.on("close", cleanupProc);
         proc.stdout?.on("data", chunk => {
             share.bytesServed += chunk.length;
         });
         proc.stdout?.pipe(res);
         proc.once("error", () => {
+            activeFfmpegProcs.delete(proc);
             if (!res.destroyed) res.destroy();
         });
         proc.once("exit", () => {
+            activeFfmpegProcs.delete(proc);
             if (!res.writableEnded && !res.destroyed) res.end();
         });
         return;
@@ -1242,6 +1254,11 @@ export function registerShare(input: {
     sharesById.set(record.id, record);
     sharesByToken.set(record.token, record);
     saveSharesMeta();
+
+    // Pre-warm ffprobe metadata in background so /meta/ responds in <1ms when someone hits Play
+    if (record.provider === "cloudflare" && record.filePath && localPort && isVideoFilename(record.filename)) {
+        void probeMediaMeta(record, localPort).catch(() => { /* optional warmup */ });
+    }
     return record;
 }
 
@@ -1287,6 +1304,10 @@ export function setHidePreviewNames(hide: boolean) {
 }
 
 app.once("before-quit", () => {
+    for (const proc of activeFfmpegProcs) {
+        try { proc.kill("SIGKILL"); } catch { /* ignore */ }
+    }
+    activeFfmpegProcs.clear();
     if (tunnelProcess) {
         try { tunnelProcess.kill(); } catch { /* ignore */ }
         tunnelProcess = null;

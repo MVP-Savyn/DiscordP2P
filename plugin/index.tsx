@@ -428,7 +428,11 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                             >
                                 <div className="vc-dp2p-method-item-head">
                                     <span>{m.label}</span>
-                                    {isActive && <span>✓</span>}
+                                    {isActive && (
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <polyline points="20 6 9 17 4 12" />
+                                        </svg>
+                                    )}
                                 </div>
                                 <div className="vc-dp2p-method-item-limit">{m.limitText}</div>
                                 {isOverLitterbox && (
@@ -451,7 +455,7 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                             onClick={e => void handleInstallCf(e)}
                         >
                             <div className="vc-dp2p-method-item-head">
-                                <span>{installingCf ? "Descargando cloudflared..." : "⬇ Instalar cloudflared ahora"}</span>
+                                <span>{installingCf ? "Descargando cloudflared..." : "Instalar cloudflared ahora"}</span>
                             </div>
                         </button>
                     )}

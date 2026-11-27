@@ -95,18 +95,23 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
 
                 if (opts.filePath) {
                     await new Promise<void>((resStream, rejStream) => {
-                        const rs = fs.createReadStream(opts.filePath!, { highWaterMark: 256 * 1024 });
+                        const rs = fs.createReadStream(opts.filePath!, { highWaterMark: 512 * 1024 });
+                        let lastProgressAt = 0;
                         rs.on("data", chunk => {
                             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                             loaded += buf.length;
-                            opts.onProgress({
-                                taskId: opts.taskId,
-                                provider: opts.provider,
-                                filename: opts.filename,
-                                loaded,
-                                total: opts.size,
-                                stage: "uploading"
-                            });
+                            const now = Date.now();
+                            if (now - lastProgressAt >= 120 || loaded >= opts.size) {
+                                lastProgressAt = now;
+                                opts.onProgress({
+                                    taskId: opts.taskId,
+                                    provider: opts.provider,
+                                    filename: opts.filename,
+                                    loaded,
+                                    total: opts.size,
+                                    stage: "uploading"
+                                });
+                            }
                             if (!req.write(buf)) {
                                 rs.pause();
                                 req.once("drain", () => rs.resume());

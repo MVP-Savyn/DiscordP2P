@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "@webpack/common";
 
 import type { ParsedShareCard, ShareProviderId } from "../types";
 
-const TEMPLATE_LINE_RE = /📦\s*\*\*(.+?)\*\*\s*\(([^)]+)\)\s*—\s*\[Descargar por ([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+const TEMPLATE_LINE_RE = /(?:\u{1F4E6}\s*)?\*\*(.+?)\*\*\s*\(([^)]+)\)\s*—\s*\[Descargar por ([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gu;
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)(?:\s*\(([^)]+)\))?/g;
 const RAW_URL_RE = /https?:\/\/[^\s<>()]+/g;
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|ogv|avi|ts|m2ts)$/i;
@@ -210,11 +210,11 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
             return;
         }
 
-        let cancelled = false;
-        fetch(`${cf.origin}/meta/${cf.token}?fast=1`)
+        const ac = new AbortController();
+        fetch(`${cf.origin}/meta/${cf.token}?fast=1`, { signal: ac.signal })
             .then(r => (r.ok ? r.json() : null))
             .then(data => {
-                if (cancelled) return;
+                if (ac.signal.aborted) return;
                 if (data) {
                     const audios: RemoteAudioTrack[] = Array.isArray(data.audioTracks) ? data.audioTracks : [];
                     const defAudio = audios.find(t => t.isDefault) || audios[0];
@@ -235,13 +235,13 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                 setMetaResolved(true);
             })
             .catch(() => {
-                if (cancelled) return;
+                if (ac.signal.aborted) return;
                 setUseStream(NON_NATIVE_CONTAINER_RE.test(card.filename));
                 setMetaResolved(true);
             });
 
         return () => {
-            cancelled = true;
+            ac.abort();
         };
     }, [playing, card.url, card.provider, card.filename]);
 

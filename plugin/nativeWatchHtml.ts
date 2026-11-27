@@ -236,10 +236,10 @@ export const WATCH_PLAYER_JS = `(() => {
       const c = meta.chapters[i];
       if (cur >= Math.max(0, c.start) && cur < Math.max(c.start, c.end - 0.8)) {
         if (OUTRO_CHAPTER_RE.test(c.title)) {
-          return { kind: "outro", chapter: c, label: "Saltar Outro ⏭" };
+          return { kind: "outro", chapter: c, label: "Saltar Outro" };
         }
         if (INTRO_CHAPTER_RE.test(c.title)) {
-          return { kind: "intro", chapter: c, label: "Saltar Intro ⏭" };
+          return { kind: "intro", chapter: c, label: "Saltar Intro" };
         }
       }
     }
@@ -295,20 +295,30 @@ export const WATCH_PLAYER_JS = `(() => {
   };
 
   const renderCurrentSubtitle = () => {
-    disableNativeTextTracks();
+    if (player.textTracks.length > 0) disableNativeTextTracks();
     if (currentSubIdx < 0 || !activeSubCues.length) {
-      lastRenderedSubKey = "";
-      subOverlay.textContent = "";
-      subOverlay.style.display = "none";
+      if (lastRenderedSubKey !== "") {
+        lastRenderedSubKey = "";
+        subOverlay.textContent = "";
+        subOverlay.style.display = "none";
+      }
       return;
     }
 
     const t = currentAbsTime() + subOffsetSec;
+    // Binary search for the first cue whose start > t, then scan a tight local window backwards
+    let lo = 0;
+    let hi = activeSubCues.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (activeSubCues[mid].start <= t) lo = mid + 1;
+      else hi = mid;
+    }
     const matchedIndices = [];
     const lines = [];
-    for (let i = 0; i < activeSubCues.length; i++) {
+    const scanStart = Math.max(0, lo - 12);
+    for (let i = scanStart; i < lo; i++) {
       const cue = activeSubCues[i];
-      if (cue.start > t) break;
       if (t <= cue.end) {
         matchedIndices.push(i);
         for (let k = 0; k < cue.lines.length; k++) {
@@ -527,7 +537,7 @@ export const WATCH_PLAYER_JS = `(() => {
         attachSoundUnlockGesture();
         try {
           await player.play();
-          showOsd("🔊 Clic o pulsa una tecla para activar sonido (" + Math.round(desiredVolume * 100) + "%)", 4000);
+          showOsd("Clic o pulsa una tecla para activar sonido (" + Math.round(desiredVolume * 100) + "%)", 4000);
         } catch {}
       }
     }
@@ -2587,7 +2597,7 @@ export function renderWatchPlayerHtml(params: {
       <button class="sync-step" id="syncMinus" type="button" title="Retrasar subtítulos (mantener para acelerar)">−</button>
       <button class="sync-val" id="syncVal" type="button" title="Restablecer a 0.0s">0.0s</button>
       <button class="sync-step" id="syncPlus" type="button" title="Adelantar subtítulos (mantener para acelerar)">+</button>
-      <button class="sync-done" id="syncDone" type="button" title="Cerrar modo sincronía (Esc)">✕</button>
+      <button class="sync-done" id="syncDone" type="button" title="Cerrar modo sincronía (Esc)" aria-label="Cerrar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
     <div class="top-actions" id="topActions">
       <a class="icon-btn" href="${escapeHtml(rawDownloadUrl)}" download="${safeTitle}" title="Descargar archivo original">
@@ -2599,7 +2609,7 @@ export function renderWatchPlayerHtml(params: {
       <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor" style="margin-left:3px"><path d="M8 5v14l11-7-11-7Z"/></svg>
     </button>
     <div class="sub-overlay" id="subOverlay"></div>
-    <button class="skip-float" id="skipFloat" type="button">Saltar Intro ⏭</button>
+    <button class="skip-float" id="skipFloat" type="button">Saltar Intro</button>
 
     <div class="popover" id="popover"></div>
 

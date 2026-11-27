@@ -147,13 +147,13 @@ export function SettingsPanel() {
 
             {enableRichPresence && !gameActivityEnabled && (
                 <Paragraph className={Margins.top8} style={{ color: "var(--status-danger)" }}>
-                    ⚠️ Tienes desactivada la opción de Discord «Mostrar actividad actual como mensaje de estado», así que el Rich Presence no será visible.
+                    <strong>Aviso:</strong> Tienes desactivada la opción de Discord «Mostrar actividad actual como mensaje de estado», así que el Rich Presence no será visible.
                 </Paragraph>
             )}
 
             {ignoreWatchingBlocked && (
                 <Paragraph className={Margins.top8} style={{ color: "var(--status-warning)" }}>
-                    ⚠️ El plugin <strong>IgnoreActivities</strong> está bloqueando actividades de tipo «Viendo» (<code>ignoreWatching</code>). Desactiva esa opción o añade <code>{appId}</code> a su <em>Filter List</em> (Whitelist).
+                    <strong>Aviso:</strong> El plugin <strong>IgnoreActivities</strong> está bloqueando actividades de tipo «Viendo» (<code>ignoreWatching</code>). Desactiva esa opción o añade <code>{appId}</code> a su <em>Filter List</em> (Whitelist).
                 </Paragraph>
             )}
         </Card>

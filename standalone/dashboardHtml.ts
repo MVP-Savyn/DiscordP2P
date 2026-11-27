@@ -178,9 +178,9 @@ export const DASHBOARD_HTML = `<!doctype html>
     <div class="card">
       <div class="controls-row">
         <div class="method-select" id="methodSelect">
-          <button type="button" class="m-btn active" data-method="cloudflare">🛡️ Túnel Cloudflare (Sin límite)</button>
-          <button type="button" class="m-btn" data-method="litterbox">📦 Litterbox (1 GB)</button>
-          <button type="button" class="m-btn" data-method="gofile">📁 Gofile</button>
+          <button type="button" class="m-btn active" data-method="cloudflare">Túnel Cloudflare (Sin límite)</button>
+          <button type="button" class="m-btn" data-method="litterbox">Litterbox (1 GB)</button>
+          <button type="button" class="m-btn" data-method="gofile">Gofile</button>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" class="btn btn-amber" id="installCfBtn" style="display:none">Instalar cloudflared</button>
@@ -189,7 +189,7 @@ export const DASHBOARD_HTML = `<!doctype html>
       </div>
 
       <div class="expiry-bar" id="expiryBar">
-        <span class="expiry-label">⏱️ Caducidad en Litterbox (se borra automáticamente):</span>
+        <span class="expiry-label">Caducidad en Litterbox (se borra automáticamente):</span>
         <div class="expiry-pills" id="expiryPills">
           <button type="button" class="e-btn" data-expiry="1h">1 hora</button>
           <button type="button" class="e-btn" data-expiry="12h">12 horas</button>
@@ -227,6 +227,7 @@ export const DASHBOARD_HTML = `<!doctype html>
   let method = "cloudflare";
   let litterboxExpiry = "24h";
   let expiryLoaded = false;
+  let lastSharesSig = "";
   const cfPill = document.getElementById("cfPill");
   const tunnelPill = document.getElementById("tunnelPill");
   const rpcPill = document.getElementById("rpcPill");
@@ -305,7 +306,7 @@ export const DASHBOARD_HTML = `<!doctype html>
     }
 
     if (data.update && data.update.hasUpdate) {
-      updateText.textContent = "🚀 Nueva versión disponible: v" + data.update.latestVersion + " (actual: v" + data.update.currentVersion + ")";
+      updateText.textContent = "Nueva versión disponible: v" + data.update.latestVersion + " (actual: v" + data.update.currentVersion + ")";
       updateBanner.classList.add("show");
     } else {
       updateBanner.classList.remove("show");
@@ -313,6 +314,9 @@ export const DASHBOARD_HTML = `<!doctype html>
 
     const shares = Array.isArray(data.shares) ? data.shares : [];
     shareCount.textContent = String(shares.length);
+    const sharesSig = JSON.stringify(shares.map(s => [s.id, s.status, s.bytesServed || 0, s.url, s.expiresAt || 0]));
+    if (sharesSig === lastSharesSig) return;
+    lastSharesSig = sharesSig;
     if (!shares.length) {
       sharesList.innerHTML = '<div class="empty">Todavía no has compartido ningún archivo en esta sesión.</div>';
       return;
@@ -466,7 +470,12 @@ export const DASHBOARD_HTML = `<!doctype html>
   };
 
   void refresh();
-  setInterval(refresh, 3000);
+  setInterval(() => {
+    if (!document.hidden) void refresh();
+  }, 3000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void refresh();
+  });
 })();
 </script>
 </body>

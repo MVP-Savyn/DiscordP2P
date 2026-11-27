@@ -490,7 +490,7 @@
     },
     paused: {
       title: "Acero puro (2011)",
-      state: "⏸ Pausado • Watch Together! • 3 viendo",
+      state: "Pausado • Watch Together! • 3 viendo",
       year: "2011",
       art: "ACERO PURO",
       series: false,
@@ -527,7 +527,7 @@
       try {
         await navigator.clipboard.writeText(text);
         const prev = btn.textContent;
-        btn.textContent = "Copiado ✓";
+        btn.textContent = "Copiado";
         setTimeout(() => { btn.textContent = prev; }, 1500);
       } catch {}
     });

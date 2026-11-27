@@ -302,7 +302,7 @@ impl Drop for DiscordPipe {
 fn build_state_line(rpc: &BrowserRpcState) -> String {
     let mut parts: Vec<String> = Vec::new();
     if rpc.paused {
-        parts.push("⏸ Pausado".to_string());
+        parts.push("Pausado".to_string());
     }
     if let Some(ref ep) = rpc.ep_info {
         parts.push(ep.clone());

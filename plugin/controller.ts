@@ -145,16 +145,25 @@ class DiscordP2PController {
         this.setState({ pendingByChannel: copy });
     }
 
+    private lastPollSignature = "";
+
     private startStatsPoll() {
         if (this.statsPollTimer !== null) clearInterval(this.statsPollTimer);
         this.statsPollTimer = window.setInterval(async () => {
             try {
-                if (this.listeners.size === 0) return;
+                if (this.listeners.size === 0 || document.hidden) return;
                 const [shares, tunnel] = await Promise.all([
                     Native.listShares(),
                     Native.getTunnelStatus()
                 ]);
-                this.setState({ shares, tunnel });
+                const sig = JSON.stringify({
+                    t: [tunnel.running, tunnel.starting, tunnel.publicUrl, tunnel.cloudflaredInstalled, tunnel.lastError],
+                    s: shares.map(x => [x.id, x.status, x.bytesServed, x.activeDownloaders, x.downloadsCount, x.url])
+                });
+                if (sig !== this.lastPollSignature) {
+                    this.lastPollSignature = sig;
+                    this.setState({ shares, tunnel });
+                }
             } catch {
                 // ignore background poll errors
             }
@@ -260,7 +269,7 @@ class DiscordP2PController {
         const [newRecord] = await this.shareFiles([entry], provider, onProgress);
         if (channelId) {
             await sendMessage(channelId, {
-                content: `🔄 Enlace alternativo (${PROVIDER_META[provider].name}):\n${formatShareMessage(newRecord)}`
+                content: `Enlace alternativo (${PROVIDER_META[provider].name}):\n${formatShareMessage(newRecord)}`
             });
         } else {
             await copyWithToast(newRecord.url, `Nuevo enlace (${PROVIDER_META[provider].name}) copiado`);
@@ -560,8 +569,8 @@ export function extractFileDescriptor(entry: SelectedFileEntry): {
 
 function migrateLegacyDefaultSettings() {
     const LEGACY_TEMPLATES = new Set([
-        "📦 **{filename}** ({size}) — [Descargar por {provider}]({url})",
-        "📦 [{filename}]({url}) ({size})"
+        "\u{1F4E6} **{filename}** ({size}) — [Descargar por {provider}]({url})",
+        "\u{1F4E6} [{filename}]({url}) ({size})"
     ]);
     if (LEGACY_TEMPLATES.has(settings.store.messageTemplate)) {
         settings.store.messageTemplate = "[{filename}]({url}) ({size})";

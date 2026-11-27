@@ -136,7 +136,7 @@ async function ensureConnected(): Promise<boolean> {
 
 function buildStateLine(rpc: BrowserRpcState): string {
     const parts: string[] = [];
-    if (rpc.paused) parts.push("⏸ Pausado");
+    if (rpc.paused) parts.push("Pausado");
     if (rpc.epInfo) parts.push(rpc.epInfo);
     if (rpc.partyActive) {
         parts.push(`Watch Together! • ${Math.max(1, rpc.viewers)} viendo`);

@@ -1025,6 +1025,13 @@ pub async fn share_disk_paths(
                 active_downloaders: 0,
                 status: "active".to_string(),
             });
+            if is_video_filename(&rec.filename) {
+                let st_bg = Arc::clone(state);
+                let rec_bg = rec.clone();
+                tokio::spawn(async move {
+                    let _ = probe_media_meta(&st_bg, &rec_bg).await;
+                });
+            }
             let ready = wait_for_url_ready(state, &rec.url, 25_000).await;
             if !ready {
                 return Err("El enlace de Cloudflare tardó demasiado en responder. Inténtalo de nuevo.".to_string());

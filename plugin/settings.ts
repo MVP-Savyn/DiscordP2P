@@ -14,25 +14,25 @@ export const PROVIDER_META: Record<ShareProviderId, {
     maxBytes?: number;
 }> = {
     cloudflare: {
-        label: "🛡️ Túnel Cloudflare",
+        label: "Túnel Cloudflare",
         name: "Túnel Cloudflare",
         limitText: "Sin límite de tamaño (oculta tu IP; tu PC debe seguir encendido)"
     },
     litterbox: {
-        label: "📦 Litterbox (Temporal)",
+        label: "Litterbox (Temporal)",
         name: "Litterbox",
         limitText: "Máximo 1 GB por archivo (caduca en 1h–72h; funciona con PC apagado)",
         maxBytes: 1024 * 1024 * 1024
     },
     gofile: {
-        label: "📁 Gofile",
+        label: "Gofile",
         name: "Gofile",
         limitText: "Sin límite estricto por archivo (anónimo; funciona con PC apagado)"
     },
     webrtc: {
-        label: "🔗 WebRTC P2P Directo (Colchón)",
+        label: "WebRTC P2P Directo (Colchón)",
         name: "WebRTC P2P Directo",
-        limitText: "Sin límite de tamaño (⚠️ expone tu IP; tu PC debe seguir encendido)"
+        limitText: "Sin límite de tamaño (Aviso: expone tu IP; tu PC debe seguir encendido)"
     }
 };
 

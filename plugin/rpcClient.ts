@@ -46,7 +46,7 @@ function clearActivity() {
 
 function buildStateLine(rpc: BrowserRpcState): string {
     const parts: string[] = [];
-    if (rpc.paused) parts.push("⏸ Pausado");
+    if (rpc.paused) parts.push("Pausado");
     if (rpc.epInfo) parts.push(rpc.epInfo);
     if (rpc.partyActive) {
         const count = Math.max(1, rpc.viewers);
