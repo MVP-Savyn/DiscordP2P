@@ -15,6 +15,38 @@ const ADDON_DIR = __dirname;
 const LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Local");
 const APP_DATA = process.env.APPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Roaming");
 const TARGET_CONFIG_PATH = path.join(LOCAL_APP_DATA, "DiscordP2P", "addon-target.json");
+const RUNTIME_LOG_PATH = path.join(LOCAL_APP_DATA, "DiscordP2P", "addon-runtime.log");
+
+function logRuntime(msg, reset = false) {
+    try {
+        const line = `[${new Date().toISOString()}] ${msg}\n`;
+        fs.mkdirSync(path.dirname(RUNTIME_LOG_PATH), { recursive: true });
+        if (reset) fs.writeFileSync(RUNTIME_LOG_PATH, line, "utf8");
+        else fs.appendFileSync(RUNTIME_LOG_PATH, line, "utf8");
+    } catch {}
+}
+
+function makeSyncCaptureEvent(realEvent) {
+    const capture = Object.create(realEvent);
+    let capturedValue;
+    let hasValue = false;
+    Object.defineProperty(capture, "returnValue", {
+        configurable: true,
+        enumerable: true,
+        get() {
+            return capturedValue;
+        },
+        set(val) {
+            capturedValue = val;
+            hasValue = true;
+        }
+    });
+    return {
+        capture,
+        getValue: () => capturedValue,
+        hasValue: () => hasValue
+    };
+}
 
 function resolveOriginalPatcher() {
     const candidates = [];
@@ -69,47 +101,74 @@ function setupDiscordP2PAddonHooks() {
         dp2pMappings[methodName] = channel;
     }
 
-    // 2. Intercept Vencord/Equicord's 3 standard IPC endpoints non-destructively
-    const origOn = ipcMain.on.bind(ipcMain);
-    ipcMain.on = function (channel, listener) {
+    // 2. Intercept Vencord/Equicord's 3 standard IPC endpoints non-destructively.
+    //    CRITICAL: In Electron, assigning event.returnValue immediately sends the sync IPC reply
+    //    and returnValue is write-only. We pass a capture proxy to the original listener so we can
+    //    safely read and augment the payload before writing real event.returnValue ONCE!
+    const wrapSyncListener = (channel, listener) => {
         if (channel === "VencordGetPluginIpcMethodMap") {
-            return origOn(channel, (event, ...args) => {
-                listener(event, ...args);
+            return (event, ...args) => {
+                const { capture, getValue } = makeSyncCaptureEvent(event);
                 try {
-                    const base = (event.returnValue && typeof event.returnValue === "object")
-                        ? event.returnValue
-                        : {};
-                    if (!base.DiscordP2P) {
-                        event.returnValue = { ...base, DiscordP2P: dp2pMappings };
-                    }
+                    listener(capture, ...args);
                 } catch (err) {
-                    console.error("[DiscordP2P Add-on] Error inyectando PluginIpcMethodMap:", err);
+                    logRuntime("ERROR in original VencordGetPluginIpcMethodMap: " + (err?.stack || err));
                 }
-            });
+                const origVal = getValue();
+                const base = (origVal && typeof origVal === "object") ? origVal : {};
+                const merged = base.DiscordP2P ? base : { ...base, DiscordP2P: dp2pMappings };
+                logRuntime(`IPC VencordGetPluginIpcMethodMap merged (keys=${Object.keys(merged).length}, hasDiscordP2P=${Boolean(merged.DiscordP2P)})`);
+                event.returnValue = merged;
+            };
         }
 
         if (channel === "VencordPreloadGetRendererJs") {
-            return origOn(channel, (event, ...args) => {
-                listener(event, ...args);
+            return (event, ...args) => {
+                const { capture, getValue } = makeSyncCaptureEvent(event);
                 try {
-                    let js = typeof event.returnValue === "string" ? event.returnValue : "";
-                    if (!js || js.includes("[DiscordP2P Add-on]")) return;
-
-                    // Inject DiscordP2P into PluginMeta so Vencord/Equicord Plugins modal never crashes
+                    listener(capture, ...args);
+                } catch (err) {
+                    logRuntime("ERROR in original VencordPreloadGetRendererJs: " + (err?.stack || err));
+                }
+                let js = typeof getValue() === "string" ? getValue() : "";
+                if (!js) {
+                    logRuntime("WARN VencordPreloadGetRendererJs returned empty string");
+                    event.returnValue = js;
+                    return;
+                }
+                if (js.includes("[DiscordP2P Add-on]")) {
+                    event.returnValue = js;
+                    return;
+                }
+                try {
+                    // Inject DiscordP2P into PluginMeta so Vencord/Equicord Plugins modal works seamlessly
                     const metaRe = /(\[[A-Za-z0-9_$]+\.name\]:\{folderName:"(?:src\/plugins\/)?_core\/settings\.tsx",userPlugin:!1\})/;
-                    if (metaRe.test(js) && !js.includes('DiscordP2P:{folderName:')) {
+                    const metaMatched = metaRe.test(js);
+                    if (metaMatched && !js.includes('DiscordP2P:{folderName:')) {
                         js = js.replace(metaRe, 'DiscordP2P:{folderName:"src/userplugins/discordP2P",userPlugin:!0},$1');
                     }
 
                     const addonJs = fs.readFileSync(path.join(ADDON_DIR, "addon-renderer.js"), "utf8");
+                    logRuntime(`IPC VencordPreloadGetRendererJs injected (base=${js.length}, addon=${addonJs.length}, metaMatched=${metaMatched})`);
                     event.returnValue = js + "\n;\n" + addonJs;
                 } catch (err) {
+                    logRuntime("ERROR injecting addon-renderer.js: " + (err?.stack || err));
                     console.error("[DiscordP2P Add-on] Error inyectando addon-renderer.js:", err);
+                    event.returnValue = js;
                 }
-            });
+            };
         }
 
-        return origOn(channel, listener);
+        return listener;
+    };
+
+    const origOn = ipcMain.on.bind(ipcMain);
+    const origAddListener = typeof ipcMain.addListener === "function" ? ipcMain.addListener.bind(ipcMain) : origOn;
+    ipcMain.on = function (channel, listener) {
+        return origOn(channel, wrapSyncListener(channel, listener));
+    };
+    ipcMain.addListener = function (channel, listener) {
+        return origAddListener(channel, wrapSyncListener(channel, listener));
     };
 
     const origHandle = ipcMain.handle.bind(ipcMain);
@@ -124,6 +183,7 @@ function setupDiscordP2PAddonHooks() {
                         return (typeof css === "string" ? css : "") + "\n" + addonCss;
                     }
                 } catch (err) {
+                    logRuntime("ERROR injecting addon-renderer.css: " + (err?.stack || err));
                     console.error("[DiscordP2P Add-on] Error inyectando addon-renderer.css:", err);
                 }
                 return css;
@@ -184,6 +244,7 @@ function setupDiscordP2PAddonHooks() {
 }
 
 const targetPatcher = resolveOriginalPatcher();
+logRuntime("Booting chain-loader (addonDir=" + ADDON_DIR + ", targetPatcher=" + (targetPatcher || "NONE") + ")", true);
 if (targetPatcher) {
     setupDiscordP2PAddonHooks();
     console.log("[DiscordP2P Add-on] Cargando cliente original intacto:", targetPatcher);

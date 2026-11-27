@@ -7,7 +7,7 @@
 ;   5. App Independiente en 2º plano (Sin parchear Discord — System Tray Rust 3,4 MB)
 
 #define MyAppName "DiscordP2P"
-#define MyAppVersion "2.3.1"
+#define MyAppVersion "2.3.2"
 #define MyAppPublisher "MVP-Savyn"
 #define MyAppURL "https://mvp-savyn.github.io/DiscordP2P/"
 #define MyAppExeName "DiscordP2P-Standalone.exe"
