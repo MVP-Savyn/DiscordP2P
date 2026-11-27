@@ -3,7 +3,8 @@ import * as https from "node:https";
 
 import { requestBridgeChunk } from "./nativeServer";
 import { generateToken } from "./nativeUtils";
-import type { LitterboxExpiry, ShareProviderId, UploadProgress } from "./types";
+import { createZipArchiveStream, scanDirectoryForZip } from "./nativeZip";
+import type { LitterboxExpiry, ShareProviderId, UploadProgress, WebFolderEntryMeta } from "./types";
 
 const BRIDGE_STREAM_CHUNK = 1024 * 1024;
 const LITTERBOX_MAX_BYTES = 1024 * 1024 * 1024; // 1 GB
@@ -18,6 +19,8 @@ interface MultipartUploadInput {
     size: number;
     mimeType: string;
     filePath?: string;
+    folderPath?: string;
+    webFolderEntries?: WebFolderEntryMeta[];
     bridgeShareId?: string;
     onProgress: (p: UploadProgress) => void;
 }
@@ -40,6 +43,28 @@ function getJson(urlStr: string): Promise<any> {
 }
 
 async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string> {
+    let resolvedSize = opts.size;
+    let folderEntries: Array<{
+        relPath: string;
+        size: number;
+        mtimeMs?: number;
+        absPath?: string;
+        shareEntryIndex?: number;
+    }> | null = null;
+
+    if (opts.folderPath) {
+        const plan = await scanDirectoryForZip(opts.folderPath);
+        resolvedSize = plan.totalZipBytes;
+        folderEntries = plan.entries;
+    } else if (opts.webFolderEntries && opts.webFolderEntries.length > 0 && opts.bridgeShareId) {
+        folderEntries = opts.webFolderEntries.map(e => ({
+            relPath: e.relPath,
+            size: e.size,
+            mtimeMs: e.lastModified,
+            shareEntryIndex: e.shareEntryIndex
+        }));
+    }
+
     const boundary = `----DiscordP2PBoundary${generateToken(12)}`;
     const safeFilename = opts.filename.replace(/[\r\n"]/g, "_");
 
@@ -51,7 +76,17 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
 
     const preamble = Buffer.from(preambleStr, "utf8");
     const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
-    const contentLength = preamble.length + opts.size + epilogue.length;
+    let precomputedZip: { stream: NodeJS.ReadableStream; totalZipBytes: number; } | null = null;
+    if (folderEntries) {
+        precomputedZip = createZipArchiveStream(
+            folderEntries,
+            opts.bridgeShareId
+                ? (entryIdx, start, end) => requestBridgeChunk(opts.bridgeShareId!, start, end, entryIdx)
+                : undefined
+        );
+        resolvedSize = precomputedZip.totalZipBytes;
+    }
+    const contentLength = preamble.length + resolvedSize + epilogue.length;
 
     const u = new URL(opts.url);
 
@@ -93,7 +128,34 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
                 await writeBuffer(preamble);
                 let loaded = 0;
 
-                if (opts.filePath) {
+                if (precomputedZip) {
+                    await new Promise<void>((resStream, rejStream) => {
+                        const rs = precomputedZip!.stream;
+                        let lastProgressAt = 0;
+                        rs.on("data", chunk => {
+                            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                            loaded += buf.length;
+                            const now = Date.now();
+                            if (now - lastProgressAt >= 120 || loaded >= resolvedSize) {
+                                lastProgressAt = now;
+                                opts.onProgress({
+                                    taskId: opts.taskId,
+                                    provider: opts.provider,
+                                    filename: opts.filename,
+                                    loaded,
+                                    total: resolvedSize,
+                                    stage: "uploading"
+                                });
+                            }
+                            if (!req.write(buf)) {
+                                rs.pause();
+                                req.once("drain", () => rs.resume());
+                            }
+                        });
+                        rs.on("end", resStream);
+                        rs.on("error", rejStream);
+                    });
+                } else if (opts.filePath) {
                     await new Promise<void>((resStream, rejStream) => {
                         const rs = fs.createReadStream(opts.filePath!, { highWaterMark: 512 * 1024 });
                         let lastProgressAt = 0;
@@ -101,14 +163,14 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
                             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                             loaded += buf.length;
                             const now = Date.now();
-                            if (now - lastProgressAt >= 120 || loaded >= opts.size) {
+                            if (now - lastProgressAt >= 120 || loaded >= resolvedSize) {
                                 lastProgressAt = now;
                                 opts.onProgress({
                                     taskId: opts.taskId,
                                     provider: opts.provider,
                                     filename: opts.filename,
                                     loaded,
-                                    total: opts.size,
+                                    total: resolvedSize,
                                     stage: "uploading"
                                 });
                             }
@@ -122,8 +184,8 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
                     });
                 } else if (opts.bridgeShareId) {
                     let offset = 0;
-                    while (offset < opts.size) {
-                        const end = Math.min(offset + BRIDGE_STREAM_CHUNK, opts.size);
+                    while (offset < resolvedSize) {
+                        const end = Math.min(offset + BRIDGE_STREAM_CHUNK, resolvedSize);
                         const buf = await requestBridgeChunk(opts.bridgeShareId, offset, end);
                         if (buf.length === 0) break;
                         await writeBuffer(buf);
@@ -133,7 +195,7 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
                             provider: opts.provider,
                             filename: opts.filename,
                             loaded: offset,
-                            total: opts.size,
+                            total: resolvedSize,
                             stage: "uploading"
                         });
                     }
@@ -145,8 +207,8 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
                     taskId: opts.taskId,
                     provider: opts.provider,
                     filename: opts.filename,
-                    loaded: opts.size,
-                    total: opts.size,
+                    loaded: resolvedSize,
+                    total: resolvedSize,
                     stage: "finalizing"
                 });
 
@@ -167,6 +229,8 @@ export async function uploadToLitterbox(
         size: number;
         mimeType: string;
         filePath?: string;
+        folderPath?: string;
+        webFolderEntries?: WebFolderEntryMeta[];
         bridgeShareId?: string;
         expiry: LitterboxExpiry;
     },
@@ -198,6 +262,8 @@ export async function uploadToLitterbox(
         size: input.size,
         mimeType: input.mimeType,
         filePath: input.filePath,
+        folderPath: input.folderPath,
+        webFolderEntries: input.webFolderEntries,
         bridgeShareId: input.bridgeShareId,
         onProgress
     });
@@ -230,6 +296,8 @@ export async function uploadToGofile(
         size: number;
         mimeType: string;
         filePath?: string;
+        folderPath?: string;
+        webFolderEntries?: WebFolderEntryMeta[];
         bridgeShareId?: string;
     },
     onProgress: (p: UploadProgress) => void
@@ -258,6 +326,8 @@ export async function uploadToGofile(
         size: input.size,
         mimeType: input.mimeType,
         filePath: input.filePath,
+        folderPath: input.folderPath,
+        webFolderEntries: input.webFolderEntries,
         bridgeShareId: input.bridgeShareId,
         onProgress
     });

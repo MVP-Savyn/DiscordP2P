@@ -8,6 +8,7 @@ mod server;
 mod state;
 mod tunnel;
 mod win_native;
+mod zip_stream;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -41,7 +42,7 @@ fn main() {
     let no_open = args.iter().any(|a| a == "--no-open" || a == "--silent");
     let cli_paths: Vec<String> = args
         .iter()
-        .filter(|a| !a.starts_with('-') && Path::new(a.as_str()).is_file())
+        .filter(|a| !a.starts_with('-') && (Path::new(a.as_str()).is_file() || Path::new(a.as_str()).is_dir()))
         .cloned()
         .collect();
 

@@ -27,7 +27,7 @@ import {
     useState
 } from "@webpack/common";
 
-import { openActiveSharesModal } from "./components/ActiveSharesModal";
+import { ActiveSharesPopover, openActiveSharesModal } from "./components/ActiveSharesModal";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShareAttachmentCard } from "./components/ShareAttachmentCard";
 import {
@@ -41,9 +41,12 @@ import {
 } from "./controller";
 import { PROVIDER_META, settings } from "./settings";
 import { refreshBrowserRpcNow, startBrowserRpcSync, stopBrowserRpcSync } from "./rpcClient";
-import type { ShareProviderId, ShareRecord } from "./types";
+import type { LitterboxExpiry, ShareProviderId, ShareRecord, ShareSecurityOptions, WebFolderEntryMeta } from "./types";
 
 const PROVIDER_ORDER: ShareProviderId[] = ["cloudflare", "litterbox", "gofile", "webrtc"];
+const MAX_DL_OPTIONS: Array<number | null> = [null, 1, 3, 5, 10];
+const TTL_OPTIONS: Array<number | null> = [null, 15, 60, 360, 1440];
+const LITTERBOX_EXPIRY_OPTIONS: LitterboxExpiry[] = ["1h", "12h", "24h", "72h"];
 
 const DiscordP2PIcon: IconComponent = ({ height = 20, width = 20, className }) => (
     <svg viewBox="0 0 24 24" height={height} width={width} className={className} fill="currentColor">
@@ -72,6 +75,58 @@ function NativeFileIcon() {
     );
 }
 
+function ZipArchiveIcon() {
+    return (
+        <svg width="72" height="86" viewBox="0 0 72 86" fill="none" aria-hidden="true">
+            <path
+                d="M8 0C3.58172 0 0 3.58172 0 8V78C0 82.4183 3.58172 86 8 86H64C68.4183 86 72 82.4183 72 78V24L48 0H8Z"
+                fill="#1E2547"
+                stroke="#5865F2"
+                strokeWidth="2"
+            />
+            <path
+                d="M48 0L72 24H56C51.5817 24 48 20.4183 48 16V0Z"
+                fill="#5865F2"
+            />
+            <rect x="26" y="10" width="8" height="5" rx="1" fill="#A5B4FC" />
+            <rect x="34" y="16" width="8" height="5" rx="1" fill="#A5B4FC" />
+            <rect x="26" y="22" width="8" height="5" rx="1" fill="#A5B4FC" />
+            <rect x="34" y="28" width="8" height="5" rx="1" fill="#A5B4FC" />
+            <rect x="16" y="44" width="40" height="20" rx="5" fill="#5865F2" />
+            <text x="36" y="58" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="800" fontFamily="sans-serif">
+                ZIP
+            </text>
+        </svg>
+    );
+}
+
+function LockChipIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+    );
+}
+
+function LimitChipIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3v11m0 0-4-4m4 4 4-4" />
+            <path d="M5 19h14" />
+        </svg>
+    );
+}
+
+function ClockChipIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+        </svg>
+    );
+}
+
 function TrashIcon() {
     return (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -83,6 +138,34 @@ function TrashIcon() {
 let sendInFlight = false;
 const statusListeners = new Set<(status: string | null) => void>();
 let currentSendStatus: string | null = null;
+
+interface DraftSecurityState {
+    pin: string;
+    maxDownloads: number | null;
+    ttlMinutes: number | null;
+}
+
+const securityState: DraftSecurityState = {
+    pin: "",
+    maxDownloads: null,
+    ttlMinutes: null
+};
+const securityListeners = new Set<() => void>();
+
+function updateDraftSecurity(patch: Partial<DraftSecurityState>) {
+    Object.assign(securityState, patch);
+    for (const fn of securityListeners) fn();
+}
+
+function useDraftSecurity(): DraftSecurityState {
+    const [, setTick] = useState(0);
+    useEffect(() => {
+        const fn = () => setTick(n => n + 1);
+        securityListeners.add(fn);
+        return () => { securityListeners.delete(fn); };
+    }, []);
+    return securityState;
+}
 
 function setSendStatus(status: string | null) {
     currentSendStatus = status;
@@ -97,6 +180,97 @@ function useSendStatus(): string | null {
         return () => { statusListeners.delete(setStatus); };
     }, []);
     return status;
+}
+
+function computeWebZipTotalBytes(entries: WebFolderEntryMeta[]): number {
+    const enc = new TextEncoder();
+    let stdSum = 22;
+    let need64 = entries.length >= 65535;
+    const lengths = entries.map(e => enc.encode(e.relPath).byteLength);
+    for (let i = 0; i < entries.length; i++) {
+        if (entries[i].size >= 0xffffffff) need64 = true;
+        stdSum += 30 + lengths[i] + entries[i].size + 16 + 46 + lengths[i];
+    }
+    if (stdSum >= 0xffffffff) need64 = true;
+    if (!need64) return stdSum;
+
+    let z64Sum = 56 + 20 + 22;
+    for (let i = 0; i < entries.length; i++) {
+        z64Sum += (30 + lengths[i] + 20) + entries[i].size + 24 + (46 + lengths[i] + 28);
+    }
+    return z64Sum;
+}
+
+function readAllDirectoryEntries(reader: any): Promise<any[]> {
+    return new Promise((resolve, reject) => {
+        const out: any[] = [];
+        const pump = () => {
+            reader.readEntries(
+                (batch: any[]) => {
+                    if (!batch || batch.length === 0) {
+                        resolve(out);
+                    } else {
+                        out.push(...batch);
+                        pump();
+                    }
+                },
+                (err: any) => reject(err)
+            );
+        };
+        pump();
+    });
+}
+
+function getFileFromEntry(fileEntry: any): Promise<File | null> {
+    return new Promise(resolve => {
+        try {
+            fileEntry.file((f: File) => resolve(f), () => resolve(null));
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+async function collectDroppedDirectoryEntry(dirEntry: any): Promise<SelectedFileEntry | null> {
+    const collected: Array<{ file: File; relPath: string; }> = [];
+
+    async function walk(entry: any, prefix: string) {
+        if (entry.isFile) {
+            const file = await getFileFromEntry(entry);
+            if (!file) return;
+            const relPath = prefix ? `${prefix}/${file.name}` : file.name;
+            collected.push({ file, relPath });
+        } else if (entry.isDirectory) {
+            const children = await readAllDirectoryEntries(entry.createReader()).catch(() => []);
+            const nextPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+            for (const child of children) {
+                await walk(child, nextPrefix);
+            }
+        }
+    }
+
+    const rootChildren = await readAllDirectoryEntries(dirEntry.createReader()).catch(() => []);
+    for (const child of rootChildren) {
+        await walk(child, "");
+    }
+    if (!collected.length) return null;
+
+    collected.sort((a, b) => a.relPath.localeCompare(b.relPath));
+    const entries: WebFolderEntryMeta[] = collected.map((item, idx) => ({
+        relPath: item.relPath,
+        size: item.file.size,
+        lastModified: item.file.lastModified || Date.now(),
+        shareEntryIndex: idx
+    }));
+    return {
+        kind: "folder_web",
+        filename: `${dirEntry.name || "carpeta"}.zip`,
+        size: computeWebZipTotalBytes(entries),
+        fileCount: collected.length,
+        sampleFiles: entries.slice(0, 8).map(e => e.relPath),
+        files: collected.map(c => c.file),
+        entries
+    };
 }
 
 function getMaxDiscordFileSizeBytes(channel: Channel | undefined): number {
@@ -158,6 +332,12 @@ async function pickAndQueueFiles(channelId: string) {
     controller.addPendingFiles(channelId, picked);
 }
 
+async function pickAndQueueFolder(channelId: string) {
+    const picked = await controller.pickFolder();
+    if (!picked) return;
+    controller.addPendingFiles(channelId, [picked]);
+}
+
 async function sharePendingWithSelectedMethod(channelId: string): Promise<ShareRecord[] | null> {
     const pending = controller.getPendingFiles(channelId);
     if (!pending.length) return null;
@@ -173,18 +353,30 @@ async function sharePendingWithSelectedMethod(channelId: string): Promise<ShareR
         }
     }
 
+    const sec: ShareSecurityOptions = {
+        pin: securityState.pin.trim() || undefined,
+        maxDownloads: securityState.maxDownloads ?? undefined,
+        ttlMinutes: securityState.ttlMinutes ?? undefined
+    };
+
     setSendStatus(`Preparando (${meta.name})...`);
     try {
-        const records = await controller.shareFiles(pending, provider, p => {
-            if (p.stage === "preparing") {
-                setSendStatus(`Iniciando ${meta.name}...`);
-            } else if (p.stage === "finalizing") {
-                setSendStatus("Verificando enlace...");
-            } else {
-                const pct = p.total > 0 ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0;
-                setSendStatus(`${meta.name}: ${pct}%`);
-            }
-        });
+        const records = await controller.shareFiles(
+            pending,
+            provider,
+            p => {
+                if (p.stage === "preparing") {
+                    setSendStatus(`Iniciando ${meta.name}...`);
+                } else if (p.stage === "finalizing") {
+                    setSendStatus("Verificando enlace...");
+                } else {
+                    const pct = p.total > 0 ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0;
+                    setSendStatus(`${meta.name}: ${pct}%`);
+                }
+            },
+            sec
+        );
+        updateDraftSecurity({ pin: "", maxDownloads: null, ttlMinutes: null });
         return records;
     } catch (err: any) {
         showToast({ text: err?.message || "No se pudo completar el envío", variant: "critical" });
@@ -238,7 +430,66 @@ function triggerSend(channelId: string, anchorRef?: React.RefObject<HTMLSpanElem
 }
 
 const onDropCapture = (e: DragEvent) => {
-    const files = e.dataTransfer?.files;
+    const dt = e.dataTransfer;
+    if (!dt) return;
+
+    const channel = getCurrentChannel();
+    if (channel && settings.store.autoInterceptOversized && dt.items?.length) {
+        const capturedDirs: Array<{ entry: any; nativePath?: string; }> = [];
+        const regularFiles: File[] = [];
+
+        for (let i = 0; i < dt.items.length; i++) {
+            const item = dt.items[i];
+            if (item.kind !== "file") continue;
+            const entry = (item as any).webkitGetAsEntry?.();
+            const rawFile = item.getAsFile();
+            if (entry?.isDirectory) {
+                const nativePath = typeof (rawFile as any)?.path === "string" ? String((rawFile as any).path) : undefined;
+                capturedDirs.push({ entry, nativePath });
+            } else if (rawFile) {
+                regularFiles.push(rawFile);
+            }
+        }
+
+        if (capturedDirs.length > 0) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+
+            void (async () => {
+                const queued: SelectedFileEntry[] = [];
+                for (const d of capturedDirs) {
+                    if (d.nativePath) {
+                        const inspected = await controller.inspectFolder(d.nativePath).catch(() => null);
+                        if (inspected) {
+                            queued.push(inspected);
+                            continue;
+                        }
+                    }
+                    const webDir = await collectDroppedDirectoryEntry(d.entry).catch(() => null);
+                    if (webDir) queued.push(webDir);
+                }
+
+                const limit = getMaxDiscordFileSizeBytes(channel);
+                const normalFiles: File[] = [];
+                for (const f of regularFiles) {
+                    if (f.size > limit) queued.push({ kind: "web", file: f });
+                    else normalFiles.push(f);
+                }
+
+                if (normalFiles.length > 0) {
+                    UploadHandler.promptToUpload(normalFiles, channel, DraftType.ChannelMessage);
+                }
+                if (queued.length > 0) {
+                    controller.addPendingFiles(channel.id, queued);
+                } else if (capturedDirs.length > 0) {
+                    showToast({ text: "La carpeta está vacía", variant: "critical" });
+                }
+            })();
+            return;
+        }
+    }
+
+    const files = dt.files;
     if (!files?.length) return;
     handleCapturedFiles(files, () => {
         e.preventDefault();
@@ -294,6 +545,8 @@ function StagedAttachmentCard({ entry, onRemove }: {
 }) {
     const desc = extractFileDescriptor(entry);
     const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+    const isFolderZip = entry.kind === "folder_web" || (entry.kind === "native" && Boolean(entry.native.folderPath));
+    const isZip = isFolderZip || /\.zip$/i.test(desc.filename);
 
     useEffect(() => {
         if (entry.kind === "web" && entry.file.type.startsWith("image/")) {
@@ -304,8 +557,17 @@ function StagedAttachmentCard({ entry, onRemove }: {
         setThumbUrl(null);
     }, [entry]);
 
+    const previewSamples = desc.sampleFiles ?? [];
+    const remainingFiles = (desc.fileCount ?? 0) - previewSamples.slice(0, 3).length;
+    const sizeLine = isFolderZip && desc.fileCount
+        ? `${desc.fileCount} archivos • ${formatBytes(desc.size)}`
+        : formatBytes(desc.size);
+    const tooltipLines = previewSamples.length
+        ? `${desc.filename} (${sizeLine})\n${previewSamples.join("\n")}`
+        : `${desc.filename} (${sizeLine})`;
+
     return (
-        <div className="vc-dp2p-attach-card" title={`${desc.filename} (${formatBytes(desc.size)})`}>
+        <div className="vc-dp2p-attach-card" title={tooltipLines}>
             <div className="vc-dp2p-attach-actions">
                 <button
                     type="button"
@@ -319,17 +581,39 @@ function StagedAttachmentCard({ entry, onRemove }: {
             </div>
 
             <div className="vc-dp2p-attach-preview">
-                {thumbUrl
-                    ? <img src={thumbUrl} alt={desc.filename} className="vc-dp2p-attach-thumb" />
-                    : <NativeFileIcon />}
+                {thumbUrl ? (
+                    <img src={thumbUrl} alt={desc.filename} className="vc-dp2p-attach-thumb" />
+                ) : isZip ? (
+                    <div className="vc-dp2p-zip-preview">
+                        <ZipArchiveIcon />
+                        {previewSamples.length > 0 && (
+                            <div className="vc-dp2p-zip-list">
+                                {previewSamples.slice(0, 3).map(s => (
+                                    <div key={s} className="vc-dp2p-zip-entry">{s}</div>
+                                ))}
+                                {remainingFiles > 0 && (
+                                    <div className="vc-dp2p-zip-more">+{remainingFiles} más</div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                ) : (
+                    <NativeFileIcon />
+                )}
             </div>
 
             <div className="vc-dp2p-attach-meta">
                 <div className="vc-dp2p-attach-name">{desc.filename}</div>
-                <div className="vc-dp2p-attach-size">{formatBytes(desc.size)}</div>
+                <div className="vc-dp2p-attach-size">{sizeLine}</div>
             </div>
         </div>
     );
+}
+
+function fmtTtlChipLabel(ttl: number | null): string {
+    if (!ttl) return "∞";
+    if (ttl < 60) return `${ttl}m`;
+    return `${Math.round(ttl / 60)}h`;
 }
 
 function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
@@ -339,10 +623,13 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
 }) {
     const [selectedMethod, setSelectedMethod] = useState<ShareProviderId>(settings.store.defaultMethod || "cloudflare");
     const [menuOpen, setMenuOpen] = useState(false);
+    const [pinOpen, setPinOpen] = useState(false);
+    const [lbExp, setLbExp] = useState<LitterboxExpiry>(settings.store.litterboxExpiry || "24h");
     const [installingCf, setInstallingCf] = useState(false);
     const [coords, setCoords] = useState<{ right: number; bottom: number; } | null>(null);
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const sendStatus = useSendStatus();
+    const sec = useDraftSecurity();
 
     useEffect(() => {
         setSelectedMethod(settings.store.defaultMethod || "cloudflare");
@@ -387,6 +674,7 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
 
     const descriptors = pending.map(extractFileDescriptor);
     const activeMeta = PROVIDER_META[selectedMethod];
+    const supportsLocalSecurity = selectedMethod === "cloudflare" || selectedMethod === "webrtc";
 
     async function handleInstallCf(e: React.MouseEvent) {
         e.stopPropagation();
@@ -399,6 +687,25 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
         } finally {
             setInstallingCf(false);
         }
+    }
+
+    function cycleMaxDownloads() {
+        const idx = MAX_DL_OPTIONS.indexOf(sec.maxDownloads);
+        const next = MAX_DL_OPTIONS[(idx + 1) % MAX_DL_OPTIONS.length];
+        updateDraftSecurity({ maxDownloads: next });
+    }
+
+    function cycleTtl() {
+        const idx = TTL_OPTIONS.indexOf(sec.ttlMinutes);
+        const next = TTL_OPTIONS[(idx + 1) % TTL_OPTIONS.length];
+        updateDraftSecurity({ ttlMinutes: next });
+    }
+
+    function cycleLitterboxExpiry() {
+        const idx = LITTERBOX_EXPIRY_OPTIONS.indexOf(lbExp);
+        const next = LITTERBOX_EXPIRY_OPTIONS[(idx + 1) % LITTERBOX_EXPIRY_OPTIONS.length];
+        settings.store.litterboxExpiry = next;
+        setLbExp(next);
     }
 
     return ReactDOM.createPortal(
@@ -462,16 +769,80 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                 </div>
             )}
 
-            <button
-                type="button"
-                className="vc-dp2p-method-pill"
-                disabled={Boolean(sendStatus)}
-                title={`${activeMeta.name} — ${activeMeta.limitText}`}
-                onClick={() => setMenuOpen(prev => !prev)}
-            >
-                <span>{sendStatus || activeMeta.label}</span>
-                <span className="vc-dp2p-method-caret">{menuOpen ? "▲" : "▼"}</span>
-            </button>
+            <div className="vc-dp2p-float-row">
+                {supportsLocalSecurity ? (
+                    <div className="vc-dp2p-sec-bar">
+                        <div className={`vc-dp2p-sec-chip ${sec.pin.trim() || pinOpen ? "vc-dp2p-sec-chip-active" : ""}`}>
+                            <button
+                                type="button"
+                                className="vc-dp2p-sec-chip-btn"
+                                title="Proteger con PIN"
+                                onClick={() => setPinOpen(v => !v)}
+                            >
+                                <LockChipIcon />
+                                {!pinOpen && <span>{sec.pin.trim() ? "PIN" : ""}</span>}
+                            </button>
+                            {pinOpen && (
+                                <input
+                                    type="password"
+                                    className="vc-dp2p-sec-pin-input"
+                                    placeholder="PIN"
+                                    maxLength={12}
+                                    autoFocus
+                                    value={sec.pin}
+                                    onChange={e => updateDraftSecurity({ pin: e.target.value })}
+                                    onBlur={() => {
+                                        if (!sec.pin.trim()) setPinOpen(false);
+                                    }}
+                                />
+                            )}
+                        </div>
+
+                        <button
+                            type="button"
+                            className={`vc-dp2p-sec-chip vc-dp2p-sec-chip-btn ${sec.maxDownloads ? "vc-dp2p-sec-chip-active" : ""}`}
+                            title="Límite de descargas (autodestrucción)"
+                            onClick={cycleMaxDownloads}
+                        >
+                            <LimitChipIcon />
+                            <span>{sec.maxDownloads ? `${sec.maxDownloads}x` : "∞"}</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            className={`vc-dp2p-sec-chip vc-dp2p-sec-chip-btn ${sec.ttlMinutes ? "vc-dp2p-sec-chip-active" : ""}`}
+                            title="Caducidad del enlace"
+                            onClick={cycleTtl}
+                        >
+                            <ClockChipIcon />
+                            <span>{fmtTtlChipLabel(sec.ttlMinutes)}</span>
+                        </button>
+                    </div>
+                ) : selectedMethod === "litterbox" ? (
+                    <div className="vc-dp2p-sec-bar">
+                        <button
+                            type="button"
+                            className="vc-dp2p-sec-chip vc-dp2p-sec-chip-btn vc-dp2p-sec-chip-active"
+                            title="Caducidad en Litterbox"
+                            onClick={cycleLitterboxExpiry}
+                        >
+                            <ClockChipIcon />
+                            <span>{lbExp}</span>
+                        </button>
+                    </div>
+                ) : null}
+
+                <button
+                    type="button"
+                    className="vc-dp2p-method-pill"
+                    disabled={Boolean(sendStatus)}
+                    title={`${activeMeta.name} — ${activeMeta.limitText}`}
+                    onClick={() => setMenuOpen(prev => !prev)}
+                >
+                    <span>{sendStatus || activeMeta.label}</span>
+                    <span className="vc-dp2p-method-caret">{menuOpen ? "▲" : "▼"}</span>
+                </button>
+            </div>
         </div>,
         document.body
     );
@@ -559,6 +930,11 @@ function openChatBarMenu(e: React.MouseEvent, channelId: string) {
                 label="Añadir archivo(s) a la cola"
                 action={() => void pickAndQueueFiles(channelId)}
             />
+            <Menu.MenuItem
+                id="vc-dp2p-add-folder"
+                label="Añadir carpeta como .zip"
+                action={() => void pickAndQueueFolder(channelId)}
+            />
             {pendingCount > 0 && (
                 <>
                     <Menu.MenuItem
@@ -577,7 +953,7 @@ function openChatBarMenu(e: React.MouseEvent, channelId: string) {
             <Menu.MenuSeparator />
             <Menu.MenuItem
                 id="vc-dp2p-manage"
-                label="Gestionar envíos activos y Túnel"
+                label="Abrir panel completo"
                 action={openActiveSharesModal}
             />
         </Menu.Menu>
@@ -587,16 +963,25 @@ function openChatBarMenu(e: React.MouseEvent, channelId: string) {
 const ChatBarDropdownButton: ChatBarButtonFactory = ({ channel, isAnyChat }) => {
     const state = usePluginState();
     const anchorRef = useRef<HTMLSpanElement | null>(null);
+    const [popoverOpen, setPopoverOpen] = useState(false);
 
     if (!isAnyChat) return null;
     if (channel.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return null;
 
     const pendingCount = state.pendingByChannel[channel.id]?.length ?? 0;
+    const activeCount = state.shares.filter(s => s.status === "active").length;
 
     return (
         <>
-            <span ref={anchorRef} style={{ display: "none" }} />
+            <span ref={anchorRef} className="vc-dp2p-chatbar-anchor" />
             <PendingFilesTray channelId={channel.id} anchorRef={anchorRef} />
+            {popoverOpen && (
+                <ActiveSharesPopover
+                    anchorEl={anchorRef.current}
+                    channelId={channel.id}
+                    onClose={() => setPopoverOpen(false)}
+                />
+            )}
             {pendingCount > 0 && (
                 <ChatBarButton
                     tooltip={`Enviar ${pendingCount} archivo(s) con DiscordP2P (o pulsa Enter)`}
@@ -605,16 +990,21 @@ const ChatBarDropdownButton: ChatBarButtonFactory = ({ channel, isAnyChat }) => 
                     <SendPlaneIcon height={18} width={18} />
                 </ChatBarButton>
             )}
-            <ChatBarButton
-                tooltip="DiscordP2P: Abrir gestor de envíos • Clic derecho: Más opciones"
-                onClick={openActiveSharesModal}
-                onContextMenu={e => {
-                    e.preventDefault();
-                    openChatBarMenu(e, channel.id);
-                }}
-            >
-                <DiscordP2PIcon height={20} width={20} />
-            </ChatBarButton>
+            <div className="vc-dp2p-chatbar-btn-wrap">
+                <ChatBarButton
+                    tooltip="DiscordP2P: Envíos rápidos • Clic derecho: Más opciones"
+                    onClick={() => setPopoverOpen(v => !v)}
+                    onContextMenu={e => {
+                        e.preventDefault();
+                        openChatBarMenu(e, channel.id);
+                    }}
+                >
+                    <DiscordP2PIcon height={20} width={20} />
+                </ChatBarButton>
+                {activeCount > 0 && (
+                    <span className="vc-dp2p-chatbar-badge">{activeCount}</span>
+                )}
+            </div>
         </>
     );
 };
@@ -630,6 +1020,13 @@ const attachMenuPatch: NavContextMenuPatchCallback = (children, props: { channel
             icon={DiscordP2PIcon}
             leadingAccessory={{ type: "icon", icon: DiscordP2PIcon }}
             action={() => void pickAndQueueFiles(props.channel.id)}
+        />,
+        <Menu.MenuItem
+            id="vc-dp2p-attach-folder"
+            label="Añadir carpeta como .zip (DiscordP2P)"
+            icon={DiscordP2PIcon}
+            leadingAccessory={{ type: "icon", icon: DiscordP2PIcon }}
+            action={() => void pickAndQueueFolder(props.channel.id)}
         />
     );
 };
@@ -668,7 +1065,7 @@ async function checkUpdatesAndNotify() {
 
 export default definePlugin({
     name: "DiscordP2P",
-    description: "Deja archivos grandes en cola en el chat con selector desplegable integrado, reproductor web multiplataforma y Cloudflare Tunnel automático.",
+    description: "Deja archivos o carpetas (.zip) en cola en el chat con PIN, autodestrucción, OpenSubtitles y reproductor integrado.",
     tags: ["Utility", "Privacy", "Chat"],
     authors: [{ name: "DiscordP2P", id: 0n }],
     settings,
@@ -758,6 +1155,14 @@ export default definePlugin({
                 return;
             }
             void pickAndQueueFiles(ch.id);
+        },
+        "DiscordP2P: Añadir carpeta (.zip) a la cola": () => {
+            const ch = getCurrentChannel();
+            if (!ch) {
+                showToast({ text: "Abre un canal primero", variant: "critical" });
+                return;
+            }
+            void pickAndQueueFolder(ch.id);
         },
         "DiscordP2P: Envíos activos y Túnel": openActiveSharesModal
     }

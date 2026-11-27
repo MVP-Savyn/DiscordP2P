@@ -8,8 +8,10 @@ import type {
     PickedNativeFile,
     ShareProviderId,
     ShareRecord,
+    ShareSecurityOptions,
     TunnelState,
-    UploadProgress
+    UploadProgress,
+    WebFolderEntryMeta
 } from "./types";
 import { WebRTCSeeder } from "./webrtc";
 
@@ -17,13 +19,23 @@ export const Native = VencordNative.pluginHelpers.DiscordP2P as PluginNative<typ
 
 export type SelectedFileEntry =
     | { kind: "web"; file: File; filePath?: string; }
-    | { kind: "native"; native: PickedNativeFile; };
+    | { kind: "native"; native: PickedNativeFile; }
+    | {
+        kind: "folder_web";
+        filename: string;
+        size: number;
+        fileCount: number;
+        sampleFiles: string[];
+        files: File[];
+        entries: WebFolderEntryMeta[];
+    };
 
 export interface PluginRuntimeState {
     initialized: boolean;
     port: number | null;
     tunnel: TunnelState;
     shares: ShareRecord[];
+    speedByShareId: Record<string, number>;
     pendingByChannel: Record<string, SelectedFileEntry[]>;
 }
 
@@ -44,6 +56,7 @@ class DiscordP2PController {
         port: null,
         tunnel: DEFAULT_TUNNEL,
         shares: [],
+        speedByShareId: {},
         pendingByChannel: {}
     };
 
@@ -51,6 +64,7 @@ class DiscordP2PController {
     private bridge = new RendererFileBridge();
     private seeder: WebRTCSeeder | null = null;
     private statsPollTimer: number | null = null;
+    private lastBytesSample = new Map<string, { bytes: number; at: number; }>();
 
     subscribe(listener: () => void): () => void {
         this.listeners.add(listener);
@@ -156,13 +170,24 @@ class DiscordP2PController {
                     Native.listShares(),
                     Native.getTunnelStatus()
                 ]);
+                const now = Date.now();
+                const speedByShareId: Record<string, number> = {};
+                for (const x of shares) {
+                    const prev = this.lastBytesSample.get(x.id);
+                    if (prev && now > prev.at && x.bytesServed >= prev.bytes) {
+                        const dt = (now - prev.at) / 1000;
+                        const spd = (x.bytesServed - prev.bytes) / dt;
+                        if (spd >= 1024) speedByShareId[x.id] = Math.round(spd);
+                    }
+                    this.lastBytesSample.set(x.id, { bytes: x.bytesServed, at: now });
+                }
                 const sig = JSON.stringify({
                     t: [tunnel.running, tunnel.starting, tunnel.publicUrl, tunnel.cloudflaredInstalled, tunnel.lastError],
-                    s: shares.map(x => [x.id, x.status, x.bytesServed, x.activeDownloaders, x.downloadsCount, x.url])
+                    s: shares.map(x => [x.id, x.status, x.bytesServed, x.activeDownloaders, x.downloadsCount, x.url, x.expiresAt || 0, x.hasPin || false, x.maxDownloads || 0])
                 });
                 if (sig !== this.lastPollSignature) {
                     this.lastPollSignature = sig;
-                    this.setState({ shares, tunnel });
+                    this.setState({ shares, tunnel, speedByShareId });
                 }
             } catch {
                 // ignore background poll errors
@@ -181,6 +206,24 @@ class DiscordP2PController {
     async pickFiles(): Promise<SelectedFileEntry[]> {
         const picked = await Native.pickFiles();
         return picked.map(native => ({ kind: "native", native }));
+    }
+
+    async pickFolder(): Promise<SelectedFileEntry | null> {
+        const picked = await Native.pickFolder();
+        return picked ? { kind: "native", native: picked } : null;
+    }
+
+    async inspectFolder(dirPath: string): Promise<SelectedFileEntry | null> {
+        const picked = await Native.inspectFolder(dirPath);
+        return picked ? { kind: "native", native: picked } : null;
+    }
+
+    async updateSharePolicy(
+        id: string,
+        policy: { expiresAt?: number | null; maxDownloads?: number | null; pin?: string | null; }
+    ) {
+        await Native.updateSharePolicy(id, policy);
+        await this.refresh();
     }
 
     async installCloudflared() {
@@ -250,12 +293,15 @@ class DiscordP2PController {
         if (!current) throw new Error("No se encontró el archivo compartido.");
 
         const file = this.bridge.getFile(shareId);
-        if (!current.filePath && !file) {
-            throw new Error("El archivo original ya no está disponible en disco ni en sesión.");
-        }
-
-        const entry: SelectedFileEntry = current.filePath
-            ? {
+        let entry: SelectedFileEntry;
+        if (current.folderPath) {
+            const inspected = await this.inspectFolder(current.folderPath);
+            if (!inspected) {
+                throw new Error("La carpeta original ya no está disponible en disco.");
+            }
+            entry = inspected;
+        } else if (current.filePath) {
+            entry = {
                 kind: "native",
                 native: {
                     filePath: current.filePath,
@@ -263,8 +309,22 @@ class DiscordP2PController {
                     size: current.size,
                     mimeType: current.mimeType
                 }
-            }
-            : { kind: "web", file: file! };
+            };
+        } else if (Array.isArray(file) && current.webFolderEntries?.length) {
+            entry = {
+                kind: "folder_web",
+                filename: current.filename,
+                size: current.size,
+                fileCount: current.fileCount ?? current.webFolderEntries.length,
+                sampleFiles: current.sampleFiles ?? current.webFolderEntries.slice(0, 8).map(e => e.relPath),
+                files: file,
+                entries: current.webFolderEntries
+            };
+        } else if (file && !Array.isArray(file)) {
+            entry = { kind: "web", file };
+        } else {
+            throw new Error("El archivo original ya no está disponible en disco ni en sesión.");
+        }
 
         const [newRecord] = await this.shareFiles([entry], provider, onProgress);
         if (channelId) {
@@ -278,16 +338,30 @@ class DiscordP2PController {
     }
 
     private findReusableShare(
-        info: { filename: string; size: number; mimeType: string; lastModified?: number; filePath?: string; },
-        provider: ShareProviderId
+        info: {
+            filename: string;
+            size: number;
+            mimeType: string;
+            lastModified?: number;
+            filePath?: string;
+            folderPath?: string;
+        },
+        provider: ShareProviderId,
+        security?: ShareSecurityOptions
     ): ShareRecord | null {
+        if (security?.pin?.trim() || (security?.maxDownloads && security.maxDownloads > 0) || (security?.ttlMinutes && security.ttlMinutes > 0)) {
+            return null;
+        }
         const now = Date.now();
         for (const share of this.state.shares) {
             if (share.provider !== provider || share.status !== "active" || !share.url) continue;
+            if (share.hasPin || share.pin || (share.maxDownloads && share.maxDownloads > 0)) continue;
             if (share.expiresAt && share.expiresAt <= now + 60_000) continue;
             if (share.filename !== info.filename || share.size !== info.size) continue;
 
-            if (info.filePath && share.filePath) {
+            if (info.folderPath || share.folderPath) {
+                if (info.folderPath !== share.folderPath) continue;
+            } else if (info.filePath && share.filePath) {
                 if (share.filePath !== info.filePath) continue;
             } else if (info.lastModified != null && share.lastModified != null) {
                 if (share.lastModified !== info.lastModified) continue;
@@ -298,10 +372,10 @@ class DiscordP2PController {
             if (provider === "cloudflare") {
                 if (!this.state.tunnel.running || !this.state.tunnel.publicUrl) continue;
                 if (!share.url.startsWith(this.state.tunnel.publicUrl)) continue;
-                if (!share.filePath && !this.bridge.getFile(share.id)) continue;
+                if (!share.filePath && !share.folderPath && !this.bridge.getFile(share.id)) continue;
             } else if (provider === "webrtc") {
                 if (!this.seeder || !share.url.includes(`peer=${this.seeder.getPeerId()}`)) continue;
-                if (!share.filePath && !this.bridge.getFile(share.id)) continue;
+                if (!share.filePath && !share.folderPath && !this.bridge.getFile(share.id)) continue;
             }
 
             return share;
@@ -312,14 +386,15 @@ class DiscordP2PController {
     async shareFiles(
         entries: SelectedFileEntry[],
         provider: ShareProviderId,
-        onProgress?: (p: UploadProgress) => void
+        onProgress?: (p: UploadProgress) => void,
+        security?: ShareSecurityOptions
     ): Promise<ShareRecord[]> {
         if (!this.state.initialized) {
             await this.init();
         }
 
         const descriptors = entries.map(extractFileDescriptor);
-        const results: Array<ShareRecord | null> = descriptors.map(info => this.findReusableShare(info, provider));
+        const results: Array<ShareRecord | null> = descriptors.map(info => this.findReusableShare(info, provider, security));
         const missingIndices = results
             .map((r, i) => (r ? -1 : i))
             .filter(i => i !== -1);
@@ -339,7 +414,7 @@ class DiscordP2PController {
                 await this.ensureTunnelStarted();
                 // Re-check reusable Cloudflare shares once tunnel URL is active
                 for (const idx of [...missingIndices]) {
-                    const cached = this.findReusableShare(descriptors[idx], "cloudflare");
+                    const cached = this.findReusableShare(descriptors[idx], "cloudflare", security);
                     if (cached) {
                         results[idx] = cached;
                     }
@@ -360,7 +435,7 @@ class DiscordP2PController {
             }
         }
 
-        let reusedCount = results.filter(Boolean).length;
+        const reusedCount = results.filter(Boolean).length;
         for (let i = 0; i < descriptors.length; i++) {
             const info = descriptors[i];
             if (results[i]) {
@@ -389,7 +464,7 @@ class DiscordP2PController {
                 });
                 continue;
             }
-            const record = await this.shareSingleFile(info, provider, webrtcBaseUrl, onProgress);
+            const record = await this.shareSingleFile(info, provider, webrtcBaseUrl, onProgress, security);
             results[i] = record;
         }
 
@@ -404,19 +479,31 @@ class DiscordP2PController {
     }
 
     private async shareSingleFile(
-        info: { filename: string; size: number; mimeType: string; lastModified?: number; filePath?: string; file?: File; },
+        info: ReturnType<typeof extractFileDescriptor>,
         provider: ShareProviderId,
         webrtcBaseUrl: string,
-        onProgress?: (p: UploadProgress) => void
+        onProgress?: (p: UploadProgress) => void,
+        security?: ShareSecurityOptions
     ): Promise<ShareRecord> {
+        const pin = security?.pin?.trim() || undefined;
+        const maxDownloads = security?.maxDownloads && security.maxDownloads > 0 ? security.maxDownloads : undefined;
+        const expiresAt = security?.ttlMinutes && security.ttlMinutes > 0
+            ? Date.now() + security.ttlMinutes * 60_000
+            : undefined;
+
         if (provider === "cloudflare") {
             const id = randomToken(10);
             const token = randomToken(18);
             const publicUrl = this.state.tunnel.publicUrl!;
-            const isVideo = /\.(mp4|webm|mov|m4v|mkv|ogv)$/i.test(info.filename);
-            const url = `${publicUrl}/${isVideo ? "watch" : "dl"}/${token}/${encodeURIComponent(info.filename)}`;
-            if (!info.filePath && info.file) {
-                this.bridge.registerFile(id, info.file);
+            const isFolderZip = Boolean(info.folderPath || info.webFolderEntries?.length);
+            const hasPreview = isFolderZip || PREVIEWABLE_EXT_RE.test(info.filename);
+            const url = `${publicUrl}/${hasPreview ? "watch" : "dl"}/${token}/${encodeURIComponent(info.filename)}`;
+            if (!info.filePath && !info.folderPath) {
+                if (info.files?.length) {
+                    this.bridge.registerFile(id, info.files);
+                } else if (info.file) {
+                    this.bridge.registerFile(id, info.file);
+                }
             }
             const record = await Native.createShareRecord({
                 id,
@@ -426,8 +513,15 @@ class DiscordP2PController {
                 mimeType: info.mimeType,
                 lastModified: info.lastModified,
                 filePath: info.filePath,
+                folderPath: info.folderPath,
+                fileCount: info.fileCount,
+                sampleFiles: info.sampleFiles,
+                webFolderEntries: info.webFolderEntries,
                 provider: "cloudflare",
-                url
+                url,
+                expiresAt,
+                pin,
+                maxDownloads
             });
             onProgress?.({
                 taskId: id,
@@ -437,7 +531,8 @@ class DiscordP2PController {
                 total: info.size,
                 stage: "finalizing"
             });
-            const ready = await Native.waitForShareUrlReady(record.url, 25000);
+            const verifyUrl = pin ? `${record.url}?pin=${encodeURIComponent(pin)}` : record.url;
+            const ready = await Native.waitForShareUrlReady(verifyUrl, 25000);
             if (!ready) {
                 throw new Error("El enlace de Cloudflare tardó demasiado en estar disponible. Inténtalo de nuevo.");
             }
@@ -447,8 +542,12 @@ class DiscordP2PController {
         if (provider === "webrtc") {
             const id = randomToken(10);
             const token = randomToken(18);
-            if (!info.filePath && info.file) {
-                this.bridge.registerFile(id, info.file);
+            if (!info.filePath && !info.folderPath) {
+                if (info.files?.length) {
+                    this.bridge.registerFile(id, info.files);
+                } else if (info.file) {
+                    this.bridge.registerFile(id, info.file);
+                }
             }
             const provisionalUrl = `${webrtcBaseUrl.replace(/\/+$/, "")}/#peer=${this.seeder!.getPeerId()}&key=${token}&name=${encodeURIComponent(info.filename)}&size=${info.size}`;
             const record = await Native.createShareRecord({
@@ -459,8 +558,15 @@ class DiscordP2PController {
                 mimeType: info.mimeType,
                 lastModified: info.lastModified,
                 filePath: info.filePath,
+                folderPath: info.folderPath,
+                fileCount: info.fileCount,
+                sampleFiles: info.sampleFiles,
+                webFolderEntries: info.webFolderEntries,
                 provider: "webrtc",
-                url: provisionalUrl
+                url: provisionalUrl,
+                expiresAt,
+                pin,
+                maxDownloads
             });
             record.url = this.seeder!.buildShareUrl(webrtcBaseUrl, record);
             this.seeder!.addSource({
@@ -472,9 +578,13 @@ class DiscordP2PController {
         }
 
         let bridgeShareId: string | undefined;
-        if (!info.filePath && info.file) {
+        if (!info.filePath && !info.folderPath && (info.file || info.files?.length)) {
             bridgeShareId = randomToken(10);
-            this.bridge.registerFile(bridgeShareId, info.file);
+            if (info.files?.length) {
+                this.bridge.registerFile(bridgeShareId, info.files);
+            } else if (info.file) {
+                this.bridge.registerFile(bridgeShareId, info.file);
+            }
             await Native.createShareRecord({
                 id: bridgeShareId,
                 token: randomToken(18),
@@ -482,6 +592,9 @@ class DiscordP2PController {
                 size: info.size,
                 mimeType: info.mimeType,
                 lastModified: info.lastModified,
+                fileCount: info.fileCount,
+                sampleFiles: info.sampleFiles,
+                webFolderEntries: info.webFolderEntries,
                 provider,
                 url: "pending://bridge"
             });
@@ -509,6 +622,10 @@ class DiscordP2PController {
                 mimeType: inputMime(info.mimeType),
                 lastModified: info.lastModified,
                 filePath: info.filePath,
+                folderPath: info.folderPath,
+                fileCount: info.fileCount,
+                sampleFiles: info.sampleFiles,
+                webFolderEntries: info.webFolderEntries,
                 bridgeShareId,
                 litterboxExpiry: settings.store.litterboxExpiry
             });
@@ -523,6 +640,8 @@ class DiscordP2PController {
         }
     }
 }
+
+const PREVIEWABLE_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|ogv|avi|ts|m2ts|flac|wav|mp3|ogg|opus|m4a|aac|alac|aiff|wma|png|jpe?g|gif|webp|avif|svg|bmp|ico|cr2|cr3|nef|arw|dng|orf|rw2|raf|pef|srw|heic|heif|tiff?|pdf|zip|txt|md|json|jsx?|tsx?|py|rs|go|c|cpp|h|cs|java|html|css|scss|xml|ya?ml|toml|ini|cfg|conf|log|sh|ps1|bat|sql|csv|srt|vtt)$/i;
 
 function inputMime(mime: string): string {
     return mime || "application/octet-stream";
@@ -545,7 +664,12 @@ export function extractFileDescriptor(entry: SelectedFileEntry): {
     mimeType: string;
     lastModified?: number;
     filePath?: string;
+    folderPath?: string;
+    fileCount?: number;
+    sampleFiles?: string[];
     file?: File;
+    files?: File[];
+    webFolderEntries?: WebFolderEntryMeta[];
 } {
     if (entry.kind === "native") {
         return {
@@ -553,7 +677,22 @@ export function extractFileDescriptor(entry: SelectedFileEntry): {
             size: entry.native.size,
             mimeType: entry.native.mimeType,
             lastModified: entry.native.lastModified,
-            filePath: entry.native.filePath
+            filePath: entry.native.filePath,
+            folderPath: entry.native.folderPath,
+            fileCount: entry.native.fileCount,
+            sampleFiles: entry.native.sampleFiles
+        };
+    }
+    if (entry.kind === "folder_web") {
+        return {
+            filename: entry.filename,
+            size: entry.size,
+            mimeType: "application/zip",
+            lastModified: Date.now(),
+            fileCount: entry.fileCount,
+            sampleFiles: entry.sampleFiles,
+            files: entry.files,
+            webFolderEntries: entry.entries
         };
     }
     const maybePath = (entry.file as any).path;
@@ -562,7 +701,7 @@ export function extractFileDescriptor(entry: SelectedFileEntry): {
         size: entry.file.size,
         mimeType: entry.file.type || "application/octet-stream",
         lastModified: entry.file.lastModified,
-        filePath: typeof maybePath === "string" && maybePath.length > 0 ? maybePath : undefined,
+        filePath: entry.filePath || (typeof maybePath === "string" && maybePath.length > 0 ? maybePath : undefined),
         file: entry.file
     };
 }

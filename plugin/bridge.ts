@@ -7,7 +7,7 @@ export interface BridgeIpcTransport {
 }
 
 export class RendererFileBridge {
-    private files = new Map<string, File>();
+    private files = new Map<string, File | File[]>();
     private transport: BridgeIpcTransport | null = null;
     private running = false;
 
@@ -15,12 +15,12 @@ export class RendererFileBridge {
         this.transport = transport;
     }
 
-    registerFile(shareId: string, file: File) {
+    registerFile(shareId: string, file: File | File[]) {
         this.files.set(shareId, file);
         this.ensureLoop();
     }
 
-    getFile(shareId: string): File | undefined {
+    getFile(shareId: string): File | File[] | undefined {
         return this.files.get(shareId);
     }
 
@@ -58,7 +58,10 @@ export class RendererFileBridge {
 
     private async handleReadRequest(req: BridgeReadRequest) {
         if (!this.transport) return;
-        const file = this.files.get(req.shareId);
+        const stored = this.files.get(req.shareId);
+        const file = Array.isArray(stored)
+            ? stored[typeof req.entryIndex === "number" ? req.entryIndex : 0]
+            : stored;
         if (!file) {
             await this.transport.submitBridgeError(req.reqId, "El archivo ya no está en memoria del navegador.").catch(() => { /* ignore */ });
             return;

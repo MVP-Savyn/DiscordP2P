@@ -110,8 +110,10 @@ export const UploadHandler = __lazy(() => window.Vencord.Webpack.Common.UploadHa
 export const UserStore = __lazy(() => window.Vencord.Webpack.Common.UserStore);
 export const openModal = __fn(() => window.Vencord.Webpack.Common.openModal);
 export const showToast = __fn(() => window.Vencord.Webpack.Common.showToast);
+export const useCallback = __fn(() => window.Vencord.Webpack.Common.useCallback);
 export const useEffect = __fn(() => window.Vencord.Webpack.Common.useEffect);
 export const useLayoutEffect = __fn(() => window.Vencord.Webpack.Common.useLayoutEffect);
+export const useMemo = __fn(() => window.Vencord.Webpack.Common.useMemo);
 export const useRef = __fn(() => window.Vencord.Webpack.Common.useRef);
 export const useState = __fn(() => window.Vencord.Webpack.Common.useState);
 `,

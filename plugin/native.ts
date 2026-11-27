@@ -21,6 +21,7 @@ import {
     stopTunnel,
     submitBridgeChunk as submitServerBridgeChunk,
     submitBridgeError as submitServerBridgeError,
+    updateSharePolicy as updateServerSharePolicy,
     updateShareStatus,
     waitForUrlReady
 } from "./nativeServer";
@@ -28,7 +29,8 @@ import { setTmdbApiKey as setNativeTmdbApiKey } from "./nativeTmdb";
 import { checkLatestRelease, downloadAndLaunchUpdater } from "./nativeUpdater";
 import { closeUpnpP2PServer, ensureAutoUpnpReceiverUrl } from "./nativeUpnp";
 import { inferMimeType } from "./nativeUtils";
-import type { LitterboxExpiry, PickedNativeFile, ShareRecord, UploadProgress } from "./types";
+import { scanDirectoryForZip } from "./nativeZip";
+import type { LitterboxExpiry, PickedNativeFile, ShareRecord, UploadProgress, WebFolderEntryMeta } from "./types";
 
 CspPolicies["*.trycloudflare.com"] = ImageAndMediaSrc;
 CspPolicies["litter.catbox.moe"] = ImageAndMediaSrc;
@@ -136,6 +138,32 @@ export async function pickFiles(_: IpcMainInvokeEvent): Promise<PickedNativeFile
     return out;
 }
 
+export async function pickFolder(_: IpcMainInvokeEvent): Promise<PickedNativeFile | null> {
+    const res = await dialog.showOpenDialog({
+        title: "Seleccionar carpeta para compartir como .zip",
+        properties: ["openDirectory"]
+    });
+    if (res.canceled || !res.filePaths.length) return null;
+    return inspectFolder(_, res.filePaths[0]);
+}
+
+export async function inspectFolder(_: IpcMainInvokeEvent, dirPath: string): Promise<PickedNativeFile | null> {
+    try {
+        const plan = await scanDirectoryForZip(dirPath);
+        return {
+            folderPath: plan.folderPath,
+            filename: plan.zipFilename,
+            size: plan.totalZipBytes,
+            mimeType: "application/zip",
+            lastModified: Date.now(),
+            fileCount: plan.fileCount,
+            sampleFiles: plan.sampleFiles
+        };
+    } catch {
+        return null;
+    }
+}
+
 export async function getTunnelStatus(_: IpcMainInvokeEvent) {
     return getTunnelState();
 }
@@ -177,9 +205,15 @@ export async function createShareRecord(
         mimeType?: string;
         lastModified?: number;
         filePath?: string;
+        folderPath?: string;
+        fileCount?: number;
+        sampleFiles?: string[];
+        webFolderEntries?: WebFolderEntryMeta[];
         provider: ShareRecord["provider"];
         url: string;
         expiresAt?: number;
+        pin?: string;
+        maxDownloads?: number;
     }
 ) {
     return registerShare(input);
@@ -191,6 +225,14 @@ export async function listShares(_: IpcMainInvokeEvent) {
 
 export async function setShareStatus(_: IpcMainInvokeEvent, id: string, status: ShareRecord["status"]) {
     return updateShareStatus(id, status);
+}
+
+export async function updateSharePolicy(
+    _: IpcMainInvokeEvent,
+    id: string,
+    policy: { expiresAt?: number | null; maxDownloads?: number | null; pin?: string | null; }
+) {
+    return updateServerSharePolicy(id, policy);
 }
 
 export async function regenerateShareLink(_: IpcMainInvokeEvent, id: string) {
@@ -211,6 +253,10 @@ export async function uploadToProvider(
         mimeType: string;
         lastModified?: number;
         filePath?: string;
+        folderPath?: string;
+        fileCount?: number;
+        sampleFiles?: string[];
+        webFolderEntries?: WebFolderEntryMeta[];
         bridgeShareId?: string;
         litterboxExpiry?: LitterboxExpiry;
     }
@@ -218,6 +264,9 @@ export async function uploadToProvider(
     try {
         if (input.filePath && !fs.existsSync(input.filePath)) {
             throw new Error("El archivo ya no existe en disco.");
+        }
+        if (input.folderPath && !fs.existsSync(input.folderPath)) {
+            throw new Error("La carpeta ya no existe en disco.");
         }
 
         let url = "";
@@ -231,6 +280,8 @@ export async function uploadToProvider(
                     size: input.size,
                     mimeType: input.mimeType,
                     filePath: input.filePath,
+                    folderPath: input.folderPath,
+                    webFolderEntries: input.webFolderEntries,
                     bridgeShareId: input.bridgeShareId,
                     expiry: input.litterboxExpiry ?? "24h"
                 },
@@ -246,6 +297,8 @@ export async function uploadToProvider(
                     size: input.size,
                     mimeType: input.mimeType,
                     filePath: input.filePath,
+                    folderPath: input.folderPath,
+                    webFolderEntries: input.webFolderEntries,
                     bridgeShareId: input.bridgeShareId
                 },
                 setProgress
@@ -263,6 +316,9 @@ export async function uploadToProvider(
             mimeType: input.mimeType,
             lastModified: input.lastModified,
             filePath: input.filePath,
+            folderPath: input.folderPath,
+            fileCount: input.fileCount,
+            sampleFiles: input.sampleFiles,
             provider: input.provider,
             url,
             expiresAt

@@ -8,7 +8,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-pub const APP_VERSION: &str = "2.4.0";
+pub const APP_VERSION: &str = "2.5.0";
 pub const UI_PORT: u16 = 17842;
 pub const RPC_BRIDGE_PORT: u16 = 6489;
 pub const GITHUB_REPO: &str = "MVP-Savyn/DiscordP2P";
@@ -71,11 +71,23 @@ pub struct ShareRecord {
     pub mime_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_files: Option<Vec<String>>,
     pub provider: String,
     pub url: String,
     pub created_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    #[serde(skip_serializing)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub has_pin: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_downloads: Option<u64>,
     pub bytes_served: u64,
     pub downloads_count: u64,
     pub active_downloaders: u64,
@@ -131,6 +143,12 @@ pub struct TmdbMediaInfo {
     pub poster_url: Option<String>,
     pub tmdb_url: Option<String>,
     pub media_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imdb_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,7 +193,11 @@ pub struct AppState {
     pub tmdb_cache: AsyncMutex<HashMap<String, Option<TmdbMediaInfo>>>,
     pub media_meta_cache: AsyncMutex<HashMap<String, Option<crate::media::MediaMeta>>>,
     pub vtt_cache: AsyncMutex<HashMap<String, Vec<u8>>>,
+    pub open_subs_cache: AsyncMutex<HashMap<String, Vec<crate::media::SubtitleTrackMeta>>>,
+    pub open_sub_urls: AsyncMutex<HashMap<String, HashMap<String, String>>>,
+    pub open_sub_vtt_cache: AsyncMutex<HashMap<String, Vec<u8>>>,
     pub encoder_cache: AsyncMutex<Option<String>>,
+    pub server_secret: String,
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
     pub shutting_down: AtomicBool,
     pub total_bytes_counter: AtomicU64,
@@ -212,7 +234,11 @@ impl AppState {
             tmdb_cache: AsyncMutex::new(HashMap::new()),
             media_meta_cache: AsyncMutex::new(HashMap::new()),
             vtt_cache: AsyncMutex::new(HashMap::new()),
+            open_subs_cache: AsyncMutex::new(HashMap::new()),
+            open_sub_urls: AsyncMutex::new(HashMap::new()),
+            open_sub_vtt_cache: AsyncMutex::new(HashMap::new()),
             encoder_cache: AsyncMutex::new(None),
+            server_secret: generate_token(24),
             latest_update: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
             total_bytes_counter: AtomicU64::new(0),
@@ -247,7 +273,8 @@ impl AppState {
         cloned
     }
 
-    pub fn register_share(&self, record: ShareRecord) -> ShareRecord {
+    pub fn register_share(&self, mut record: ShareRecord) -> ShareRecord {
+        record.has_pin = record.pin.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
         {
             let mut by_id = self.shares_by_id.lock().unwrap();
             let mut by_tok = self.shares_by_token.lock().unwrap();
@@ -260,13 +287,92 @@ impl AppState {
 
     pub fn get_share_by_token(&self, token: &str) -> Option<ShareRecord> {
         let id = self.shares_by_token.lock().unwrap().get(token).cloned()?;
-        self.shares_by_id.lock().unwrap().get(&id).cloned()
+        let mut rec = self.shares_by_id.lock().unwrap().get(&id).cloned()?;
+        rec.has_pin = rec.pin.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+        Some(rec)
+    }
+
+    pub fn check_share_availability(&self, token: &str) -> Result<ShareRecord, (u16, &'static str)> {
+        let Some(share) = self.get_share_by_token(token) else {
+            return Err((404, "Este archivo ya no está compartido."));
+        };
+        if let Some(exp) = share.expires_at {
+            if now_ms() > exp {
+                self.update_share_status(&share.id, "revoked");
+                return Err((410, "Este enlace ha caducado."));
+            }
+        }
+        if share.status == "paused" {
+            return Err((503, "El envío de este archivo está pausado temporalmente por el emisor."));
+        }
+        if share.status != "active" {
+            return Err((410, "Este enlace ha sido revocado."));
+        }
+        if let Some(max_dl) = share.max_downloads {
+            if max_dl > 0 && share.downloads_count >= max_dl && share.active_downloaders == 0 {
+                self.update_share_status(&share.id, "revoked");
+                return Err((410, "Este enlace alcanzó su límite de descargas."));
+            }
+        }
+        Ok(share)
     }
 
     pub fn list_shares(&self) -> Vec<ShareRecord> {
-        let mut list: Vec<ShareRecord> = self.shares_by_id.lock().unwrap().values().cloned().collect();
+        let now = now_ms();
+        let expired_ids: Vec<String> = self
+            .shares_by_id
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|s| {
+                s.expires_at
+                    .filter(|&e| now > e && s.status != "revoked")
+                    .map(|_| s.id.clone())
+            })
+            .collect();
+        for eid in expired_ids {
+            self.update_share_status(&eid, "revoked");
+        }
+        let mut list: Vec<ShareRecord> = self
+            .shares_by_id
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .map(|mut s| {
+                s.has_pin = s.pin.as_deref().map(|p| !p.is_empty()).unwrap_or(false);
+                s
+            })
+            .collect();
         list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         list
+    }
+
+    pub fn update_share_policy(
+        &self,
+        id: &str,
+        expires_at: Option<Option<u64>>,
+        max_downloads: Option<Option<u64>>,
+        pin: Option<Option<String>>,
+    ) -> Option<ShareRecord> {
+        let updated = {
+            let mut by_id = self.shares_by_id.lock().unwrap();
+            let rec = by_id.get_mut(id)?;
+            if let Some(exp_opt) = expires_at {
+                rec.expires_at = exp_opt.filter(|&t| t > now_ms());
+            }
+            if let Some(max_opt) = max_downloads {
+                rec.max_downloads = max_opt.filter(|&n| n > 0);
+            }
+            if let Some(pin_opt) = pin {
+                let clean = pin_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                rec.pin = clean;
+                rec.has_pin = rec.pin.is_some();
+            }
+            rec.clone()
+        };
+        self.save_persisted_shares();
+        Some(updated)
     }
 
     pub fn update_share_status(&self, id: &str, status: &str) -> Option<ShareRecord> {
@@ -315,8 +421,17 @@ impl AppState {
     }
 
     pub fn dec_active_downloader(&self, id: &str) {
-        if let Some(rec) = self.shares_by_id.lock().unwrap().get_mut(id) {
-            rec.active_downloaders = rec.active_downloaders.saturating_sub(1);
+        let should_burn = {
+            let mut by_id = self.shares_by_id.lock().unwrap();
+            if let Some(rec) = by_id.get_mut(id) {
+                rec.active_downloaders = rec.active_downloaders.saturating_sub(1);
+                matches!(rec.max_downloads, Some(m) if m > 0 && rec.downloads_count >= m && rec.active_downloaders == 0)
+            } else {
+                false
+            }
+        };
+        if should_burn {
+            self.update_share_status(id, "revoked");
         }
     }
 
@@ -401,7 +516,121 @@ pub fn is_video_filename(filename: &str) -> bool {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(ext.as_str(), "mp4" | "webm" | "mov" | "m4v" | "mkv" | "ogv")
+    matches!(ext.as_str(), "mp4" | "webm" | "mov" | "m4v" | "mkv" | "ogv" | "avi" | "ts" | "m2ts")
+}
+
+pub fn classify_viewer_kind(filename: &str, is_folder_zip: bool) -> &'static str {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_folder_zip || ext == "zip" {
+        return "zip";
+    }
+    match ext.as_str() {
+        "mp4" | "webm" | "mov" | "m4v" | "mkv" | "ogv" | "avi" | "ts" | "m2ts" => "video",
+        "flac" | "wav" | "mp3" | "ogg" | "opus" | "m4a" | "aac" | "alac" | "aiff" | "wma" => "audio",
+        "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" | "pef" | "srw" | "heic" | "heif" | "tif" | "tiff" => "raw_image",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp" | "ico" => "image",
+        "pdf" => "pdf",
+        "txt" | "md" | "json" | "js" | "jsx" | "tsx" | "py" | "rs" | "go" | "c" | "cpp" | "h" | "cs" | "java" | "html" | "css" | "scss" | "xml" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "log" | "sh" | "ps1" | "bat" | "sql" | "csv" | "srt" | "vtt" => "code",
+        _ => "binary",
+    }
+}
+
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for i in 0..8 {
+        out[i * 4..i * 4 + 4].copy_from_slice(&h[i].to_be_bytes());
+    }
+    out
+}
+
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    let k_block = if key.len() > 64 {
+        let d = sha256_bytes(key);
+        let mut arr = [0u8; 64];
+        arr[..32].copy_from_slice(&d);
+        arr
+    } else {
+        let mut arr = [0u8; 64];
+        arr[..key.len()].copy_from_slice(key);
+        arr
+    };
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+    let mut inner = Vec::with_capacity(64 + msg.len());
+    inner.extend_from_slice(&ipad);
+    inner.extend_from_slice(msg);
+    let inner_hash = sha256_bytes(&inner);
+
+    let mut outer = Vec::with_capacity(96);
+    outer.extend_from_slice(&opad);
+    outer.extend_from_slice(&inner_hash);
+    let mac = sha256_bytes(&outer);
+    mac.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 pub fn infer_mime_type(filename: &str) -> String {
@@ -417,15 +646,20 @@ pub fn infer_mime_type(filename: &str) -> String {
         "mov" => "video/quicktime",
         "avi" => "video/x-msvideo",
         "ogv" => "video/ogg",
+        "ts" | "m2ts" => "video/mp2t",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "opus" => "audio/opus",
         "flac" => "audio/flac",
         "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
         "pdf" => "application/pdf",
         "zip" => "application/zip",

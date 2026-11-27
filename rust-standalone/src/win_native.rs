@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
@@ -21,7 +22,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
+    SHBrowseForFolderW, SHGetPathFromIDListW, ShellExecuteW, Shell_NotifyIconW, BIF_NEWDIALOGSTYLE,
+    BIF_RETURNONLYFSDIRS, BROWSEINFOW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -38,6 +40,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const TRAY_ID: u32 = 1;
 
 const ID_SHARE_FILES: usize = 1001;
+const ID_SHARE_FOLDER: usize = 1003;
 const ID_OPEN_PANEL: usize = 1002;
 const ID_PROV_CF: usize = 1010;
 const ID_PROV_LB: usize = 1011;
@@ -127,6 +130,33 @@ pub fn pick_files_native() -> Vec<String> {
         .iter()
         .map(|name| dir.join(name).to_string_lossy().to_string())
         .collect()
+}
+
+pub fn pick_folder_native() -> Option<String> {
+    let title = to_wide("Seleccionar carpeta para compartir como .zip (DiscordP2P)");
+    let mut display_name = [0u16; 260];
+    let mut bi: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    bi.pszDisplayName = display_name.as_mut_ptr();
+    bi.lpszTitle = title.as_ptr();
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+
+    unsafe {
+        let pidl = SHBrowseForFolderW(&mut bi);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path_buf = [0u16; 4096];
+        let ok = SHGetPathFromIDListW(pidl, path_buf.as_mut_ptr());
+        CoTaskMemFree(pidl as *const _);
+        if ok == 0 {
+            return None;
+        }
+        let len = path_buf.iter().position(|&c| c == 0).unwrap_or(0);
+        if len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&path_buf[..len]))
+    }
 }
 
 pub fn is_autostart_enabled() -> bool {
@@ -286,6 +316,7 @@ fn show_context_menu(hwnd: HWND) {
         };
 
         add(MF_STRING, ID_SHARE_FILES, "Compartir archivo(s)...");
+        add(MF_STRING, ID_SHARE_FOLDER, "Compartir carpeta (.zip)...");
         add(MF_STRING, ID_OPEN_PANEL, "Abrir panel de control");
         AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
 
@@ -350,6 +381,35 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     copy_to_clipboard(&urls);
                                     show_tray_balloon(
                                         "Enlace copiado al portapapeles",
+                                        "Pégalo en Discord con Ctrl + V",
+                                    );
+                                }
+                                Err(e) => show_tray_balloon("Error en DiscordP2P", &e),
+                                _ => {}
+                            }
+                        });
+                    }
+                    ID_SHARE_FOLDER => {
+                        let st = Arc::clone(state);
+                        let h = handle.clone();
+                        std::thread::spawn(move || {
+                            let Some(folder) = pick_folder_native() else {
+                                return;
+                            };
+                            let cfg = st.config_snapshot();
+                            show_tray_balloon("DiscordP2P", "Preparando carpeta en .zip al vuelo...");
+                            let res = h.block_on(crate::server::share_disk_paths(
+                                &st,
+                                vec![folder],
+                                &cfg.default_provider,
+                                &cfg.litterbox_expiry,
+                            ));
+                            match res {
+                                Ok(recs) if !recs.is_empty() => {
+                                    let urls = recs.iter().map(|r| r.url.as_str()).collect::<Vec<_>>().join("\n");
+                                    copy_to_clipboard(&urls);
+                                    show_tray_balloon(
+                                        "Enlace .zip copiado al portapapeles",
                                         "Pégalo en Discord con Ctrl + V",
                                     );
                                 }

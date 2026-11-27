@@ -1,16 +1,23 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
+import * as https from "node:https";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import type { ShareRecord } from "./types";
+import { lookupTmdbForFilename } from "./nativeTmdb";
+import type { ShareRecord, SubtitleOrigin } from "./types";
 
 export interface SubtitleTrackMeta {
-    index: number; // 0-based subtitle stream index (for ffmpeg 0:s:<index>)
+    index: number; // 0-based subtitle stream index (for ffmpeg 0:s:<index>), or 10000+ for remote OpenSubtitles
+    id?: string;
     label: string;
     language?: string;
+    languageGroup: string;
+    variantLabel: string;
+    origin: SubtitleOrigin;
     codec: string;
     isDefault: boolean;
+    url?: string;
 }
 
 export interface AudioTrackMeta {
@@ -69,6 +76,9 @@ const binaryPathCache = new Map<string, string | null>();
 const metaCache = new Map<string, Promise<MediaMeta | null>>();
 const vttCache = new Map<string, Map<number, Buffer>>();
 const extractInFlight = new Map<string, Promise<void>>();
+const openSubsCache = new Map<string, Promise<SubtitleTrackMeta[]>>();
+const openSubUrlsByShare = new Map<string, Map<string, string>>();
+const openSubVttCache = new Map<string, Buffer>();
 let cachedBestEncoder: Promise<H264EncoderKind> | null = null;
 
 export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<string | null> {
@@ -112,24 +122,26 @@ export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<strin
     return resolved;
 }
 
-export function getShareMediaSource(share: ShareRecord, localPort: number): string {
+export function getShareMediaSource(share: ShareRecord, localPort: number, internalSecret?: string): string {
     if (share.filePath && fs.existsSync(share.filePath)) {
         return share.filePath;
     }
-    return `http://127.0.0.1:${localPort}/dl/${share.token}/${encodeURIComponent(share.filename)}?raw=1`;
+    const secParam = internalSecret ? `&_internal=${encodeURIComponent(internalSecret)}` : "";
+    return `http://127.0.0.1:${localPort}/dl/${share.token}/${encodeURIComponent(share.filename)}?raw=1${secParam}`;
 }
 
 const LANG_NAMES: Record<string, string> = {
     es: "Español", spa: "Español", esp: "Español", cas: "Español",
+    spl: "Español (Latino)", spn: "Español (Latino)", "es-419": "Español (Latino)",
     en: "Inglés", eng: "Inglés",
     fr: "Francés", fre: "Francés", fra: "Francés",
     ja: "Japonés", jpn: "Japonés", jap: "Japonés",
     de: "Alemán", ger: "Alemán", deu: "Alemán",
     it: "Italiano", ita: "Italiano",
-    pt: "Portugués", por: "Portugués",
+    pt: "Portugués", por: "Portugués", pob: "Portugués (Brasil)",
     ru: "Ruso", rus: "Ruso",
     ko: "Coreano", kor: "Coreano",
-    zh: "Chino", chi: "Chino", zho: "Chino",
+    zh: "Chino", chi: "Chino", zho: "Chino", zht: "Chino (Tradicional)",
     ca: "Catalán", cat: "Catalán",
     gl: "Gallego", glg: "Gallego",
     eu: "Euskera", baq: "Euskera", eus: "Euskera",
@@ -150,7 +162,17 @@ const LANG_NAMES: Record<string, string> = {
     th: "Tailandés", tha: "Tailandés",
     vi: "Vietnamita", vie: "Vietnamita",
     id: "Indonesio", ind: "Indonesio",
-    uk: "Ucraniano", ukr: "Ucraniano"
+    uk: "Ucraniano", ukr: "Ucraniano",
+    hr: "Croata", hrv: "Croata",
+    sr: "Serbio", srp: "Serbio",
+    bg: "Búlgaro", bul: "Búlgaro",
+    sl: "Esloveno", slv: "Esloveno",
+    sk: "Eslovaco", slo: "Eslovaco", slk: "Eslovaco",
+    et: "Estonio", est: "Estonio",
+    is: "Islandés", ice: "Islandés", isl: "Islandés",
+    fa: "Persa", per: "Persa", fas: "Persa",
+    ms: "Malayo", may: "Malayo", msa: "Malayo",
+    bs: "Bosnio", bos: "Bosnio"
 };
 
 const TITLE_LANG_MATCHERS: Array<[RegExp, string]> = [
@@ -181,6 +203,8 @@ function buildTrackLabel(
     isForced = false
 ): {
     label: string;
+    languageGroup: string;
+    variantLabel: string;
     language?: string;
 } {
     const rawLang = String(tags.language || tags.LANGUAGE || "").trim().toLowerCase();
@@ -208,12 +232,20 @@ function buildTrackLabel(
         }
     }
 
-    if (isForced || /forzad|forced/i.test(rawTitle)) {
-        if (!resolved.includes("Forzados")) resolved = `${resolved} (Forzados)`;
+    const forced = isForced || /forzad|forced/i.test(rawTitle);
+    const label = forced && !resolved.includes("Forzados") ? `${resolved} (Forzados)` : resolved;
+    let variantLabel = rawTitle && rawTitle.length <= 42 ? rawTitle : "";
+    if (forced && !/forzad|forced/i.test(variantLabel)) {
+        variantLabel = variantLabel ? `${variantLabel} (Forzados)` : "Forzados";
+    }
+    if (!variantLabel) {
+        variantLabel = "Pista integrada";
     }
 
     return {
-        label: resolved,
+        label,
+        languageGroup: resolved,
+        variantLabel,
         language: rawLang && rawLang !== "und" ? rawLang.slice(0, 8) : undefined
     };
 }
@@ -233,7 +265,7 @@ function deduplicateTrackLabels<T extends { label: string; }>(tracks: T[]) {
     }
 }
 
-export async function probeMediaMeta(share: ShareRecord, localPort: number): Promise<MediaMeta | null> {
+export async function probeMediaMeta(share: ShareRecord, localPort: number, internalSecret?: string): Promise<MediaMeta | null> {
     const cached = metaCache.get(share.id);
     if (cached) return cached;
 
@@ -241,7 +273,7 @@ export async function probeMediaMeta(share: ShareRecord, localPort: number): Pro
         const ffprobe = await findMediaBinary("ffprobe");
         if (!ffprobe) return null;
 
-        const source = getShareMediaSource(share, localPort);
+        const source = getShareMediaSource(share, localPort, internalSecret);
         const stdout = await new Promise<string>((resolve, reject) => {
             execFile(
                 ffprobe,
@@ -306,6 +338,9 @@ export async function probeMediaMeta(share: ShareRecord, localPort: number): Pro
                         index: subIdx,
                         label: info.label,
                         language: info.language,
+                        languageGroup: info.languageGroup,
+                        variantLabel: info.variantLabel,
+                        origin: "native",
                         codec,
                         isDefault
                     });
@@ -351,21 +386,22 @@ export async function probeMediaMeta(share: ShareRecord, localPort: number): Pro
     return task;
 }
 
-export async function probeSubtitleTracks(share: ShareRecord, localPort: number): Promise<SubtitleTrackMeta[]> {
-    const meta = await probeMediaMeta(share, localPort);
+export async function probeSubtitleTracks(share: ShareRecord, localPort: number, internalSecret?: string): Promise<SubtitleTrackMeta[]> {
+    const meta = await probeMediaMeta(share, localPort, internalSecret);
     return meta?.subtitleTracks ?? [];
 }
 
 export async function extractSubtitleVtt(
     share: ShareRecord,
     subIndex: number,
-    localPort: number
+    localPort: number,
+    internalSecret?: string
 ): Promise<Buffer | null> {
     if (!Number.isInteger(subIndex) || subIndex < 0 || subIndex > 64) return null;
     const existing = vttCache.get(share.id)?.get(subIndex);
     if (existing) return existing;
 
-    const probed = await probeSubtitleTracks(share, localPort);
+    const probed = await probeSubtitleTracks(share, localPort, internalSecret);
     if (!probed.some(t => t.index === subIndex)) return null;
 
     let job = extractInFlight.get(share.id);
@@ -374,14 +410,22 @@ export async function extractSubtitleVtt(
             const ffmpeg = await findMediaBinary("ffmpeg");
             if (!ffmpeg) return;
 
-            const tracks = await probeSubtitleTracks(share, localPort);
+            const tracks = await probeSubtitleTracks(share, localPort, internalSecret);
             const targetTracks = tracks.length > 0
                 ? tracks
-                : [{ index: subIndex, label: "Subtítulo", codec: "subrip", isDefault: true }];
+                : [{
+                    index: subIndex,
+                    label: "Subtítulo",
+                    languageGroup: "Subtítulo",
+                    variantLabel: "Pista integrada",
+                    origin: "native" as const,
+                    codec: "subrip",
+                    isDefault: true
+                }];
 
             const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "dp2p-sub-"));
             try {
-                const source = getShareMediaSource(share, localPort);
+                const source = getShareMediaSource(share, localPort, internalSecret);
                 const args = ["-y", "-v", "error", "-i", source, "-vn", "-an"];
                 const outFiles: Array<{ index: number; file: string; }> = [];
 
@@ -432,6 +476,257 @@ export async function extractSubtitleVtt(
 export function clearSubtitleCacheForShare(shareId: string) {
     metaCache.delete(shareId);
     vttCache.delete(shareId);
+    openSubsCache.delete(shareId);
+    openSubUrlsByShare.delete(shareId);
+    for (const key of openSubVttCache.keys()) {
+        if (key.startsWith(`${shareId}:`)) openSubVttCache.delete(key);
+    }
+}
+
+export async function computeOpenSubtitlesHash(filePath: string, fileSize: number): Promise<string | null> {
+    if (!filePath || !Number.isFinite(fileSize) || fileSize < 131072) return null;
+    let fh: fs.promises.FileHandle | null = null;
+    try {
+        fh = await fs.promises.open(filePath, "r");
+        const chunk = 65536;
+        const head = Buffer.alloc(chunk);
+        const tail = Buffer.alloc(chunk);
+        await fh.read(head, 0, chunk, 0);
+        await fh.read(tail, 0, chunk, fileSize - chunk);
+
+        const mask = 0xffffffffffffffffn;
+        let hash = BigInt(fileSize) & mask;
+        for (let i = 0; i < chunk; i += 8) {
+            hash = (hash + head.readBigUInt64LE(i)) & mask;
+            hash = (hash + tail.readBigUInt64LE(i)) & mask;
+        }
+        return hash.toString(16).padStart(16, "0");
+    } catch {
+        return null;
+    } finally {
+        if (fh) await fh.close().catch(() => { /* ignore */ });
+    }
+}
+
+function fetchHttpsText(urlStr: string, timeoutMs = 4500, redirects = 4): Promise<string> {
+    return new Promise((resolve, reject) => {
+        if (redirects < 0) {
+            reject(new Error("Too many redirects"));
+            return;
+        }
+        const req = https.get(
+            urlStr,
+            {
+                timeout: timeoutMs,
+                headers: { "User-Agent": "DiscordP2P/2.5.0" }
+            },
+            res => {
+                const status = res.statusCode ?? 0;
+                if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
+                    res.resume();
+                    const nextUrl = new URL(res.headers.location, urlStr).toString();
+                    fetchHttpsText(nextUrl, timeoutMs, redirects - 1).then(resolve, reject);
+                    return;
+                }
+                if (status < 200 || status >= 300) {
+                    res.resume();
+                    reject(new Error(`HTTP ${status}`));
+                    return;
+                }
+                const chunks: Buffer[] = [];
+                res.on("data", (c: Buffer) => chunks.push(c));
+                res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+            }
+        );
+        req.on("timeout", () => req.destroy(new Error("Timeout")));
+        req.on("error", reject);
+    });
+}
+
+export function convertTextSubToVtt(raw: string): string {
+    const clean = String(raw || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (/^WEBVTT\b/i.test(clean.trimStart())) {
+        return clean;
+    }
+
+    // Minimal ASS/SSA dialogue fallback
+    if (clean.includes("[Script Info]") && clean.includes("Dialogue:")) {
+        const out = ["WEBVTT", ""];
+        const fmtAss = (t: string) => {
+            const m = /^(\d+):(\d{2}):(\d{2})\.(\d{2})$/.exec(t.trim());
+            if (!m) return null;
+            const h = String(Number(m[1])).padStart(2, "0");
+            return `${h}:${m[2]}:${m[3]}.${m[4]}0`;
+        };
+        for (const line of clean.split("\n")) {
+            if (!line.startsWith("Dialogue:")) continue;
+            const parts = line.slice(9).split(",");
+            if (parts.length < 10) continue;
+            const start = fmtAss(parts[1]);
+            const end = fmtAss(parts[2]);
+            if (!start || !end) continue;
+            const txt = parts.slice(9).join(",").replace(/\{\\[^}]+\}/g, "").replace(/\\N/g, "\n").trim();
+            if (txt) {
+                out.push(`${start} --> ${end}`, txt, "");
+            }
+        }
+        return out.join("\n");
+    }
+
+    // Standard SRT -> WebVTT
+    const blocks = clean.split(/\n{2,}/);
+    const out = ["WEBVTT", ""];
+    for (const block of blocks) {
+        const lines = block.split("\n");
+        const arrowIdx = lines.findIndex(l => l.includes("-->"));
+        if (arrowIdx < 0) continue;
+        const timingLine = lines[arrowIdx].replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+        const textLines = lines.slice(arrowIdx + 1).filter(Boolean);
+        if (!textLines.length) continue;
+        out.push(timingLine, ...textLines, "");
+    }
+    return out.join("\n");
+}
+
+function cleanOsVariantLabel(item: any, rank: number): string {
+    if (item?.m === "h") return "Sincronía exacta (Hash)";
+    const fmt = String(item?.releaseFormat || "").trim();
+    const grp = String(item?.releaseGroup || "").trim();
+    const fn = String(item?.subtitleFileName || item?.movieReleaseName || "")
+        .replace(/\.(srt|vtt|ass|sub)$/i, "")
+        .replace(/[._]+/g, " ")
+        .trim();
+    const combo = [fmt, grp].filter(Boolean).join(" • ");
+    if (combo) return combo.slice(0, 34);
+    if (fn) return fn.length > 36 ? (fn.slice(0, 33) + "...") : fn;
+    return `Opción #${rank}`;
+}
+
+export async function fetchOpenSubtitlesForShare(share: ShareRecord): Promise<SubtitleTrackMeta[]> {
+    const existing = openSubsCache.get(share.id);
+    if (existing) return existing;
+
+    const task = (async (): Promise<SubtitleTrackMeta[]> => {
+        const [hash, tmdb] = await Promise.all([
+            share.filePath ? computeOpenSubtitlesHash(share.filePath, share.size) : Promise.resolve(null),
+            lookupTmdbForFilename(share.filename).catch(() => null)
+        ]);
+
+        const imdbId = tmdb?.imdbId || null;
+        if (!imdbId && !hash) return [];
+
+        const type = tmdb?.mediaType === "tv" && tmdb.season && tmdb.episode ? "series" : "movie";
+        const contentId = type === "series"
+            ? `${imdbId}:${tmdb!.season}:${tmdb!.episode}`
+            : (imdbId || "tt0000000");
+
+        const extraParams: string[] = [];
+        if (hash) extraParams.push(`videoHash=${hash}`);
+        if (share.size > 0) extraParams.push(`videoSize=${share.size}`);
+        const extraSeg = extraParams.length ? `/${extraParams.join("&")}` : "";
+        const apiUrl = `https://opensubtitles-v3.strem.io/subtitles/${type}/${contentId}${extraSeg}.json`;
+
+        const rawJson = await fetchHttpsText(apiUrl, 4500).catch(() => "");
+        if (!rawJson) return [];
+
+        let parsed: any;
+        try {
+            parsed = JSON.parse(rawJson);
+        } catch {
+            return [];
+        }
+
+        const rawSubs: any[] = Array.isArray(parsed?.subtitles) ? parsed.subtitles : [];
+        if (!rawSubs.length) return [];
+
+        const fileTokens = new Set(
+            share.filename.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3)
+        );
+        const scoreSub = (it: any): number => {
+            let s = it?.m === "h" ? 1000 : 0;
+            const hay = `${it?.movieReleaseName || ""} ${it?.subtitleFileName || ""}`.toLowerCase();
+            for (const tok of fileTokens) {
+                if (hay.includes(tok)) s += 10;
+            }
+            return s;
+        };
+
+        const sorted = [...rawSubs].sort((a, b) => scoreSub(b) - scoreSub(a));
+        const perLangCount = new Map<string, number>();
+        const urlMap = new Map<string, string>();
+        const tracks: SubtitleTrackMeta[] = [];
+
+        for (let i = 0; i < sorted.length; i++) {
+            const it = sorted[i];
+            const remoteUrl = typeof it?.url === "string" ? it.url.trim() : "";
+            if (!remoteUrl.startsWith("https://")) continue;
+
+            const rawLang = String(it?.lang || "").trim().toLowerCase();
+            const langGroup = LANG_NAMES[rawLang] || (rawLang ? rawLang.toUpperCase() : "Otro");
+            const count = (perLangCount.get(langGroup) || 0) + 1;
+            if (count > 8) continue;
+            perLangCount.set(langGroup, count);
+
+            const cleanId = `os_${String(it?.id || i).replace(/[^A-Za-z0-9_-]/g, "")}`;
+            urlMap.set(cleanId, remoteUrl);
+            const variantLabel = cleanOsVariantLabel(it, count);
+
+            tracks.push({
+                index: 10000 + tracks.length,
+                id: cleanId,
+                label: `${langGroup} — ${variantLabel}`,
+                language: rawLang || undefined,
+                languageGroup: langGroup,
+                variantLabel,
+                origin: "opensubtitles",
+                codec: "webvtt",
+                isDefault: false,
+                url: `/sub/${share.token}/${cleanId}.vtt`
+            });
+        }
+
+        openSubUrlsByShare.set(share.id, urlMap);
+        return tracks;
+    })();
+
+    openSubsCache.set(share.id, task);
+    task.then(res => {
+        if (res.length === 0) openSubsCache.delete(share.id);
+    }).catch(() => {
+        openSubsCache.delete(share.id);
+    });
+    return task;
+}
+
+export async function fetchOpenSubtitleVtt(share: ShareRecord, subId: string): Promise<Buffer | null> {
+    const cleanId = String(subId || "").replace(/[^A-Za-z0-9_-]/g, "");
+    const cacheKey = `${share.id}:${cleanId}`;
+    const cached = openSubVttCache.get(cacheKey);
+    if (cached) return cached;
+
+    let urlMap = openSubUrlsByShare.get(share.id);
+    if (!urlMap) {
+        await fetchOpenSubtitlesForShare(share);
+        urlMap = openSubUrlsByShare.get(share.id);
+    }
+    const remoteUrl = urlMap?.get(cleanId);
+    if (!remoteUrl) return null;
+
+    // SSRF guard: only allow official Stremio / OpenSubtitles HTTPS hosts
+    try {
+        const u = new URL(remoteUrl);
+        if (u.protocol !== "https:" || (!u.hostname.endsWith(".strem.io") && !u.hostname.endsWith(".opensubtitles.org"))) {
+            return null;
+        }
+    } catch {
+        return null;
+    }
+
+    const rawSub = await fetchHttpsText(remoteUrl, 6000).catch(() => "");
+    if (!rawSub) return null;
+    const vtt = Buffer.from(convertTextSubToVtt(rawSub), "utf8");
+    openSubVttCache.set(cacheKey, vtt);
+    return vtt;
 }
 
 export function canCopyVideoForMp4Remux(videoCodec?: string): boolean {

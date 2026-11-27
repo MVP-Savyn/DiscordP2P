@@ -68,20 +68,27 @@ export const DASHBOARD_HTML = `<!doctype html>
   .m-btn.active { color: var(--cyan); border-color: var(--cyan); background: rgba(0,212,255,0.1); }
 
   .expiry-bar {
-    display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
     margin-bottom: 14px; padding: 10px 14px; border-radius: 12px;
     background: var(--card-in); border: 1px solid rgba(0, 212, 255, 0.22);
   }
-  .expiry-bar.show { display: flex; }
-  .expiry-label { font-size: 0.84rem; font-weight: 700; color: var(--muted); }
-  .expiry-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-  .e-btn {
-    padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
-    background: rgba(255,255,255,0.04); color: var(--muted); font-family: inherit;
-    font-size: 0.8rem; font-weight: 700; cursor: pointer; transition: all 0.16s ease;
+  .sec-row {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   }
-  .e-btn:hover { color: #fff; border-color: rgba(255,255,255,0.25); }
-  .e-btn.active { color: var(--cyan); border-color: var(--cyan); background: rgba(0,212,255,0.14); }
+  .sec-pin {
+    width: 110px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.05); color: #fff; font-family: inherit; font-size: 0.8rem; font-weight: 700; outline: none;
+  }
+  .sec-pin:focus { border-color: var(--cyan); }
+  .expiry-label { font-size: 0.82rem; font-weight: 700; color: var(--muted); }
+  .expiry-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .e-btn, .s-btn {
+    padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04); color: var(--muted); font-family: inherit;
+    font-size: 0.78rem; font-weight: 700; cursor: pointer; transition: all 0.16s ease;
+  }
+  .e-btn:hover, .s-btn:hover { color: #fff; border-color: rgba(255,255,255,0.25); }
+  .e-btn.active, .s-btn.active { color: var(--cyan); border-color: var(--cyan); background: rgba(0,212,255,0.14); }
 
   .dropzone {
     border: 2px dashed rgba(0, 212, 255, 0.35);
@@ -188,7 +195,34 @@ export const DASHBOARD_HTML = `<!doctype html>
         </div>
       </div>
 
-      <div class="expiry-bar" id="expiryBar">
+      <div class="expiry-bar" id="cfSecurityBar">
+        <div class="sec-row">
+          <span class="expiry-label">PIN:</span>
+          <input type="password" class="sec-pin" id="pinInput" placeholder="Sin PIN" maxlength="32" />
+        </div>
+        <div class="sec-row">
+          <span class="expiry-label">Límite:</span>
+          <div class="expiry-pills" id="maxDlPills">
+            <button type="button" class="s-btn active" data-maxdl="0">∞</button>
+            <button type="button" class="s-btn" data-maxdl="1">1x</button>
+            <button type="button" class="s-btn" data-maxdl="3">3x</button>
+            <button type="button" class="s-btn" data-maxdl="5">5x</button>
+            <button type="button" class="s-btn" data-maxdl="10">10x</button>
+          </div>
+        </div>
+        <div class="sec-row">
+          <span class="expiry-label">Caduca:</span>
+          <div class="expiry-pills" id="ttlPills">
+            <button type="button" class="s-btn active" data-ttl="0">∞</button>
+            <button type="button" class="s-btn" data-ttl="15">15m</button>
+            <button type="button" class="s-btn" data-ttl="60">1h</button>
+            <button type="button" class="s-btn" data-ttl="360">6h</button>
+            <button type="button" class="s-btn" data-ttl="1440">24h</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="expiry-bar" id="expiryBar" style="display:none">
         <span class="expiry-label">Caducidad en Litterbox (se borra automáticamente):</span>
         <div class="expiry-pills" id="expiryPills">
           <button type="button" class="e-btn" data-expiry="1h">1 hora</button>
@@ -199,9 +233,12 @@ export const DASHBOARD_HTML = `<!doctype html>
       </div>
 
       <div class="dropzone" id="dropzone">
-        <h2>Elegir películas, vídeos o archivos grandes</h2>
-        <p>El enlace se verifica antes de copiarse automáticamente al portapapeles para que cargue al instante en Discord.</p>
-        <button type="button" class="btn btn-primary" id="pickBtn">Elegir archivo(s) del PC</button>
+        <h2>Elegir películas, archivos o carpetas enteras</h2>
+        <p>El enlace se verifica antes de copiarse automáticamente al portapapeles. Las carpetas se envían como .zip en tiempo real sin crear temporales.</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" id="pickBtn">Elegir archivo(s) del PC</button>
+          <button type="button" class="btn" id="pickFolderBtn">Elegir carpeta (.zip)</button>
+        </div>
       </div>
 
       <div class="status-banner" id="statusBanner"></div>
@@ -226,15 +263,22 @@ export const DASHBOARD_HTML = `<!doctype html>
 (() => {
   let method = "cloudflare";
   let litterboxExpiry = "24h";
+  let maxDownloads = 0;
+  let ttlMinutes = 0;
   let expiryLoaded = false;
   let lastSharesSig = "";
+  const prevBytesMap = new Map();
+  const speedMap = new Map();
   const cfPill = document.getElementById("cfPill");
   const tunnelPill = document.getElementById("tunnelPill");
   const rpcPill = document.getElementById("rpcPill");
   const installCfBtn = document.getElementById("installCfBtn");
   const regenTunnelBtn = document.getElementById("regenTunnelBtn");
+  const cfSecurityBar = document.getElementById("cfSecurityBar");
   const expiryBar = document.getElementById("expiryBar");
+  const pinInput = document.getElementById("pinInput");
   const pickBtn = document.getElementById("pickBtn");
+  const pickFolderBtn = document.getElementById("pickFolderBtn");
   const dropzone = document.getElementById("dropzone");
   const statusBanner = document.getElementById("statusBanner");
   const sharesList = document.getElementById("sharesList");
@@ -265,7 +309,22 @@ export const DASHBOARD_HTML = `<!doctype html>
     btn.onclick = () => {
       method = btn.dataset.method;
       document.querySelectorAll(".m-btn").forEach(b => b.classList.toggle("active", b === btn));
-      expiryBar.classList.toggle("show", method === "litterbox");
+      expiryBar.style.display = method === "litterbox" ? "flex" : "none";
+      cfSecurityBar.style.display = method === "cloudflare" ? "flex" : "none";
+    };
+  });
+
+  document.querySelectorAll("#maxDlPills .s-btn").forEach(btn => {
+    btn.onclick = () => {
+      maxDownloads = Number(btn.dataset.maxdl) || 0;
+      document.querySelectorAll("#maxDlPills .s-btn").forEach(b => b.classList.toggle("active", b === btn));
+    };
+  });
+
+  document.querySelectorAll("#ttlPills .s-btn").forEach(btn => {
+    btn.onclick = () => {
+      ttlMinutes = Number(btn.dataset.ttl) || 0;
+      document.querySelectorAll("#ttlPills .s-btn").forEach(b => b.classList.toggle("active", b === btn));
     };
   });
 
@@ -313,14 +372,29 @@ export const DASHBOARD_HTML = `<!doctype html>
     }
 
     const shares = Array.isArray(data.shares) ? data.shares : [];
+    const nowMs = Date.now();
+    shares.forEach(s => {
+      const prev = prevBytesMap.get(s.id);
+      const cur = s.bytesServed || 0;
+      if (prev && nowMs > prev.at && cur >= prev.bytes) {
+        const spd = (cur - prev.bytes) / ((nowMs - prev.at) / 1000);
+        if (spd >= 1024) speedMap.set(s.id, spd);
+        else speedMap.delete(s.id);
+      }
+      prevBytesMap.set(s.id, { bytes: cur, at: nowMs });
+    });
+
     shareCount.textContent = String(shares.length);
-    const sharesSig = JSON.stringify(shares.map(s => [s.id, s.status, s.bytesServed || 0, s.url, s.expiresAt || 0]));
+    const sharesSig = JSON.stringify(shares.map(s => [s.id, s.status, s.bytesServed || 0, s.downloadsCount || 0, s.maxDownloads || 0, s.hasPin || false, s.url, s.expiresAt || 0, Math.round(speedMap.get(s.id) || 0)]));
     if (sharesSig === lastSharesSig) return;
     lastSharesSig = sharesSig;
     if (!shares.length) {
       sharesList.innerHTML = '<div class="empty">Todavía no has compartido ningún archivo en esta sesión.</div>';
       return;
     }
+
+    const MAX_DL_CYCLE = [0, 1, 3, 5, 10];
+    const TTL_CYCLE = [0, 15, 60, 360, 1440];
 
     sharesList.innerHTML = "";
     shares.forEach(s => {
@@ -334,10 +408,14 @@ export const DASHBOARD_HTML = `<!doctype html>
         </div>
         <div class="share-actions"></div>
       \`;
-      row.querySelector(".share-name").textContent = s.filename;
+      row.querySelector(".share-name").textContent = s.filename + (s.fileCount ? " (" + s.fileCount + " archivos)" : "");
+      const spd = speedMap.get(s.id);
+      const spdText = spd ? (" • " + fmtBytes(spd) + "/s") : "";
+      const dlText = s.provider === "cloudflare" ? (" • " + (s.downloadsCount || 0) + (s.maxDownloads ? ("/" + s.maxDownloads) : "") + " dl") : "";
+      const pinText = s.hasPin ? " • PIN" : "";
       const expText = s.expiresAt ? (" • Expira: " + new Date(s.expiresAt).toLocaleString()) : "";
       row.querySelector(".share-meta").textContent =
-        fmtBytes(s.size) + " • " + s.provider + " • Servido: " + fmtBytes(s.bytesServed || 0) + expText + (s.status === "paused" ? " • PAUSADO" : "");
+        fmtBytes(s.size) + " • " + s.provider + dlText + " • Servido: " + fmtBytes(s.bytesServed || 0) + spdText + pinText + expText + (s.status === "paused" ? " • PAUSADO" : "");
       row.querySelector(".share-url").textContent = s.url;
 
       const actions = row.querySelector(".share-actions");
@@ -359,6 +437,42 @@ export const DASHBOARD_HTML = `<!doctype html>
       openA.rel = "noopener";
       openA.textContent = "Abrir";
       actions.appendChild(openA);
+
+      if (s.provider === "cloudflare") {
+        const limitB = document.createElement("button");
+        limitB.className = "btn";
+        limitB.textContent = s.maxDownloads ? ("Límite: " + s.maxDownloads + "x") : "Límite: ∞";
+        limitB.onclick = async () => {
+          const cur = s.maxDownloads || 0;
+          const idx = MAX_DL_CYCLE.indexOf(cur);
+          const next = MAX_DL_CYCLE[(idx + 1) % MAX_DL_CYCLE.length];
+          await fetch("/api/share/policy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: s.id, maxDownloads: next })
+          });
+          await refresh();
+        };
+        actions.appendChild(limitB);
+
+        const ttlB = document.createElement("button");
+        ttlB.className = "btn";
+        ttlB.textContent = s.expiresAt ? ("Caduca: " + Math.max(1, Math.round((s.expiresAt - Date.now()) / 60000)) + "m") : "Caduca: ∞";
+        ttlB.onclick = async () => {
+          const curM = s.expiresAt ? Math.max(1, Math.round((s.expiresAt - Date.now()) / 60000)) : 0;
+          let next = TTL_CYCLE[0];
+          for (let i = 1; i < TTL_CYCLE.length; i++) {
+            if (curM < TTL_CYCLE[i]) { next = TTL_CYCLE[i]; break; }
+          }
+          await fetch("/api/share/policy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: s.id, ttlMinutes: next })
+          });
+          await refresh();
+        };
+        actions.appendChild(ttlB);
+      }
 
       const pauseB = document.createElement("button");
       pauseB.className = "btn";
@@ -397,23 +511,36 @@ export const DASHBOARD_HTML = `<!doctype html>
     } catch {}
   };
 
-  const triggerPickAndShare = async () => {
+  const buildSharePayload = () => {
+    const payload = { provider: method, expiry: litterboxExpiry };
+    if (method === "cloudflare") {
+      const pinVal = (pinInput.value || "").trim();
+      if (pinVal) payload.pin = pinVal;
+      if (maxDownloads > 0) payload.maxDownloads = maxDownloads;
+      if (ttlMinutes > 0) payload.ttlMinutes = ttlMinutes;
+    }
+    return payload;
+  };
+
+  const triggerPickEndpoint = async (endpoint, label) => {
     pickBtn.disabled = true;
-    showStatus("Abriendo selector de archivos...");
+    pickFolderBtn.disabled = true;
+    showStatus(label);
     try {
-      const r = await fetch("/api/pick-and-share", {
+      const r = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: method, expiry: litterboxExpiry })
+        body: JSON.stringify(buildSharePayload())
       });
       const data = await r.json();
       if (!r.ok) {
-        showStatus(data.error || "No se pudo compartir el archivo.", true);
+        showStatus(data.error || "No se pudo compartir.", true);
       } else if (data.canceled) {
         statusBanner.className = "status-banner";
       } else {
         const urls = (data.records || []).map(x => x.url).join("\\n");
         try { await navigator.clipboard.writeText(urls); } catch {}
+        pinInput.value = "";
         showStatus("¡Listo! Enlace verificado y copiado al portapapeles — pégalo en Discord (Ctrl+V).");
         await refresh();
       }
@@ -421,11 +548,13 @@ export const DASHBOARD_HTML = `<!doctype html>
       showStatus("Error: " + (err.message || err), true);
     } finally {
       pickBtn.disabled = false;
+      pickFolderBtn.disabled = false;
     }
   };
 
-  pickBtn.onclick = e => { e.stopPropagation(); void triggerPickAndShare(); };
-  dropzone.onclick = () => { void triggerPickAndShare(); };
+  pickBtn.onclick = e => { e.stopPropagation(); void triggerPickEndpoint("/api/pick-and-share", "Abriendo selector de archivos..."); };
+  pickFolderBtn.onclick = e => { e.stopPropagation(); void triggerPickEndpoint("/api/pick-folder-and-share", "Abriendo selector de carpeta..."); };
+  dropzone.onclick = () => { void triggerPickEndpoint("/api/pick-and-share", "Abriendo selector de archivos..."); };
   refreshBtn.onclick = () => { void refresh(); };
 
   installCfBtn.onclick = async () => {

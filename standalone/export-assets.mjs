@@ -40,7 +40,7 @@ await Promise.all([
     })
 ]);
 
-const { WATCH_PLAYER_JS, renderWatchPlayerHtml } = req(watchBundle);
+const { WATCH_PLAYER_JS, renderWatchPlayerHtml, renderPinPromptHtml } = req(watchBundle);
 const { DASHBOARD_HTML } = req(dashBundle);
 
 const watchHtmlTemplate = renderWatchPlayerHtml({
@@ -51,8 +51,16 @@ const watchHtmlTemplate = renderWatchPlayerHtml({
     .replaceAll("117.74 MB", "__DP2P_SIZE__")
     .replaceAll("/dl/__DP2P_TOKEN__/__DP2P_FILENAME__", "__DP2P_DL_URL__");
 
+const pinHtmlTemplate = renderPinPromptHtml({
+    token: "__DP2P_TOKEN__",
+    filename: "__DP2P_FILENAME__",
+    size: 123456789
+})
+    .replaceAll("117.74 MB", "__DP2P_SIZE__");
+
 fs.writeFileSync(path.join(outDir, "watch.js"), WATCH_PLAYER_JS, "utf8");
 fs.writeFileSync(path.join(outDir, "watch.html"), watchHtmlTemplate, "utf8");
+fs.writeFileSync(path.join(outDir, "pin.html"), pinHtmlTemplate, "utf8");
 fs.writeFileSync(path.join(outDir, "dashboard.html"), DASHBOARD_HTML, "utf8");
 
 console.log("ASSETS_EXPORTED:", outDir);

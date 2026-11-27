@@ -21,24 +21,81 @@ use crate::hosts::{
     upload_to_litterbox,
 };
 use crate::media::{
-    can_copy_audio_for_mp4, can_copy_video_for_mp4, extract_subtitle_vtt, find_media_binary,
-    probe_best_h264_encoder, probe_media_meta, video_mux_args, CREATE_NO_WINDOW,
+    can_copy_audio_for_mp4, can_copy_video_for_mp4, extract_subtitle_vtt, fetch_opensubtitle_vtt,
+    fetch_opensubtitles_for_share, find_media_binary, probe_best_h264_encoder, probe_media_meta,
+    video_mux_args, CREATE_NO_WINDOW,
 };
 use crate::rooms::RoomActionPayload;
 use crate::rpc::{get_active_rpc_state, get_host_public_ip, ingest_rpc_payload};
 use crate::state::{
-    encode_uri_component, escape_html, format_bytes, generate_token, infer_mime_type,
-    is_video_filename, normalize_expiry, normalize_provider, now_ms, AppState, ShareRecord,
-    RPC_BRIDGE_PORT, UI_PORT,
+    classify_viewer_kind, encode_uri_component, escape_html, format_bytes, generate_token,
+    hmac_sha256_hex, infer_mime_type, is_video_filename, normalize_expiry, normalize_provider,
+    now_ms, sha256_bytes, AppState, ShareRecord, RPC_BRIDGE_PORT, UI_PORT,
 };
 use crate::tunnel::{
     get_tunnel_state, install_cloudflared, regenerate_quick_tunnel, start_quick_tunnel,
     wait_for_url_ready,
 };
+use crate::zip_stream::{
+    create_zip_channel_stream, inspect_zip_central_directory, scan_directory_for_zip,
+};
 
 const WATCH_PLAYER_JS: &str = include_str!("../assets/watch.js");
 const WATCH_HTML_TEMPLATE: &str = include_str!("../assets/watch.html");
+const PIN_HTML_TEMPLATE: &str = include_str!("../assets/pin.html");
 const DASHBOARD_HTML: &str = include_str!("../assets/dashboard.html");
+
+fn compute_auth_token(state: &AppState, share: &ShareRecord) -> String {
+    let msg = format!("{}:{}", share.id, share.pin.as_deref().unwrap_or(""));
+    hmac_sha256_hex(state.server_secret.as_bytes(), msg.as_bytes())
+}
+
+fn verify_share_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    share: &ShareRecord,
+) -> bool {
+    let Some(ref pin) = share.pin else {
+        return true;
+    };
+    if pin.is_empty() {
+        return true;
+    }
+    let expected = compute_auth_token(state, share);
+    if let Some(q) = query.get("auth") {
+        if q.len() == expected.len() && q.as_bytes().iter().zip(expected.as_bytes()).all(|(a, b)| a == b) {
+            return true;
+        }
+    }
+    let cookie_key = format!("dp2p_auth_{}", share.token);
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k.trim() == cookie_key && v.trim() == expected {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn pin_locked_response(share: &ShareRecord, is_head: bool) -> Response {
+    let html = PIN_HTML_TEMPLATE
+        .replace("__DP2P_TOKEN__", &escape_html(&share.token))
+        .replace("__DP2P_FILENAME__", &escape_html(&share.filename))
+        .replace("__DP2P_SIZE__", &escape_html(&format_bytes(share.size)));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("X-Frame-Options", "DENY")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(if is_head { Body::empty() } else { Body::from(html) })
+        .unwrap()
+}
 
 fn is_crawler_ua(headers: &HeaderMap) -> bool {
     let ua = headers
@@ -184,22 +241,25 @@ async fn handle_watch_js(method: Method) -> Response {
 async fn handle_watch_page(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(share) = state.get_share_by_token(&token) else {
-        return (StatusCode::NOT_FOUND, "Enlace no encontrado o expirado.").into_response();
-    };
-    if share.status != "active" {
-        let code = if share.status == "paused" {
-            StatusCode::SERVICE_UNAVAILABLE
-        } else {
-            StatusCode::GONE
-        };
-        return (code, "Este archivo no está disponible actualmente.").into_response();
-    }
     if is_crawler_ua(&headers) {
-        return crawler_og_response(&share, method == Method::HEAD);
+        if let Some(share) = state.get_share_by_token(&token) {
+            if share.status == "active" {
+                return crawler_og_response(&share, method == Method::HEAD);
+            }
+        }
+    }
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::GONE), msg).into_response();
+        }
+    };
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return pin_locked_response(&share, method == Method::HEAD);
     }
 
     let dl_url = format!(
@@ -207,14 +267,16 @@ async fn handle_watch_page(
         encode_uri_component(&share.token),
         encode_uri_component(&share.filename)
     );
+    let viewer_kind = classify_viewer_kind(&share.filename, share.folder_path.is_some());
     let html = WATCH_HTML_TEMPLATE
         .replace("__DP2P_TOKEN__", &escape_html(&share.token))
         .replace("__DP2P_FILENAME__", &escape_html(&share.filename))
         .replace("__DP2P_SIZE__", &escape_html(&format_bytes(share.size)))
+        .replace("__DP2P_KIND__", viewer_kind)
         .replace("__DP2P_DL_URL__", &escape_html(&dl_url));
 
     let csp = format!(
-        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:{}; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:{}; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         RPC_BRIDGE_PORT
     );
     Response::builder()
@@ -236,10 +298,70 @@ async fn handle_watch_page(
 async fn handle_watch_page_named(
     state: State<Arc<AppState>>,
     AxumPath((token, _name)): AxumPath<(String, String)>,
+    query: Query<HashMap<String, String>>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    handle_watch_page(state, AxumPath(token), method, headers).await
+    handle_watch_page(state, AxumPath(token), query, method, headers).await
+}
+
+async fn handle_auth(
+    State(state): State<Arc<AppState>>,
+    AxumPath(token): AxumPath<String>,
+    method: Method,
+    body: axum::body::Bytes,
+) -> Response {
+    if method == Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            .header("Access-Control-Allow-Headers", "Content-Type")
+            .body(Body::empty())
+            .unwrap();
+    }
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::GONE),
+                Json(serde_json::json!({ "ok": false, "error": msg })),
+            )
+                .into_response();
+        }
+    };
+    let parsed = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let provided = parsed
+        .as_ref()
+        .and_then(|v| v.get("pin"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let expected = share.pin.as_deref().unwrap_or("");
+    let h_a = sha256_bytes(provided.as_bytes());
+    let h_b = sha256_bytes(expected.as_bytes());
+    if expected.is_empty() || h_a != h_b {
+        return Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(Body::from(r#"{"ok":false,"error":"PIN incorrecto"}"#))
+            .unwrap();
+    }
+    let auth_tok = compute_auth_token(&state, &share);
+    let cookie = format!(
+        "dp2p_auth_{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400",
+        share.token,
+        encode_uri_component(&auth_tok)
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("Access-Control-Allow-Origin", "*")
+        .header(header::SET_COOKIE, cookie)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(serde_json::json!({ "ok": true, "auth": auth_tok }).to_string()))
+        .unwrap()
 }
 
 async fn handle_download(
@@ -260,19 +382,85 @@ async fn handle_download(
             .unwrap();
     }
 
-    let Some(share) = state.get_share_by_token(&token) else {
-        return (StatusCode::NOT_FOUND, "Este archivo ya no está compartido.").into_response();
-    };
-    if share.status != "active" {
-        let code = if share.status == "paused" {
-            StatusCode::SERVICE_UNAVAILABLE
-        } else {
-            StatusCode::GONE
-        };
-        return (code, "Archivo pausado o revocado.").into_response();
-    }
     if is_crawler_ua(&headers) {
-        return crawler_og_response(&share, method == Method::HEAD);
+        if let Some(share) = state.get_share_by_token(&token) {
+            if share.status == "active" {
+                return crawler_og_response(&share, method == Method::HEAD);
+            }
+        }
+    }
+
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::GONE), msg).into_response();
+        }
+    };
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let is_inline_or_raw = query.get("inline").map(|v| v == "1").unwrap_or(false)
+            || query.get("raw").map(|v| v == "1").unwrap_or(false);
+        if accept.contains("text/html") && !is_inline_or_raw {
+            return pin_locked_response(&share, method == Method::HEAD);
+        }
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "PIN required", "locked": true })),
+        )
+            .into_response();
+    }
+
+    let ascii_name: String = share
+        .filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                if c == '"' { '\'' } else { c }
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded_name = encode_uri_component(&share.filename);
+
+    if let Some(ref folder) = share.folder_path {
+        let Ok(plan) = scan_directory_for_zip(Path::new(folder)) else {
+            return (StatusCode::NOT_FOUND, "La carpeta original ya no existe en disco.").into_response();
+        };
+        let total_zip = plan.total_zip_bytes;
+        let builder = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/zip")
+            .header(header::ACCEPT_RANGES, "none")
+            .header(header::CONTENT_LENGTH, total_zip.to_string())
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii_name, encoded_name),
+            )
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Expose-Headers", "Content-Length")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header("X-Content-Type-Options", "nosniff");
+
+        if method == Method::HEAD {
+            return builder.body(Body::empty()).unwrap();
+        }
+        let share_id = share.id.clone();
+        state.inc_active_downloader(&share_id, true);
+        let rx = create_zip_channel_stream(plan);
+        let guard = ActiveTransferGuard {
+            state: Arc::clone(&state),
+            id: share_id.clone(),
+        };
+        let state_clone = Arc::clone(&state);
+        let strm = futures_util::stream::unfold(rx, |mut r| async move { r.recv().await.map(|item| (item, r)) }).map(move |res| {
+            let _keep = &guard;
+            if let Ok(ref b) = res {
+                state_clone.add_bytes_served(&share_id, b.len() as u64);
+            }
+            res
+        });
+        return builder.body(Body::from_stream(strm)).unwrap();
     }
 
     let Some(ref fp) = share.file_path else {
@@ -296,21 +484,14 @@ async fn handle_download(
     };
 
     let content_len = if total_size == 0 { 0 } else { end - start + 1 };
-    let allow_inline = query.get("inline").map(|v| v == "1").unwrap_or(false)
-        && (share.mime_type.starts_with("video/") || share.mime_type.starts_with("audio/"));
-    let disp_kind = if allow_inline { "inline" } else { "attachment" };
-    let ascii_name: String = share
-        .filename
-        .chars()
-        .map(|c| {
-            if c.is_ascii_graphic() || c == ' ' {
-                if c == '"' { '\'' } else { c }
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let encoded_name = encode_uri_component(&share.filename);
+    let is_inline = query.get("inline").map(|v| v == "1").unwrap_or(false);
+    let is_preview_inline = is_inline
+        && (share.mime_type.starts_with("video/")
+            || share.mime_type.starts_with("audio/")
+            || share.mime_type.starts_with("image/")
+            || share.mime_type.starts_with("text/")
+            || share.mime_type == "application/pdf");
+    let disp_kind = if is_preview_inline { "inline" } else { "attachment" };
 
     let mut builder = Response::builder()
         .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
@@ -345,7 +526,8 @@ async fn handle_download(
     }
 
     let share_id = share.id.clone();
-    state.inc_active_downloader(&share_id, start == 0);
+    let count_dl = start == 0 && (!is_inline || query.get("download").map(|v| v == "1").unwrap_or(false));
+    state.inc_active_downloader(&share_id, count_dl);
     let limited = file.take(content_len);
     let reader_stream = ReaderStream::with_capacity(limited, 256 * 1024);
     let guard = ActiveTransferGuard {
@@ -432,12 +614,46 @@ async fn handle_meta(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
-    let Some(share) = state.get_share_by_token(&token) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Not found" }))).into_response();
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::GONE),
+                Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response();
+        }
     };
-    if share.status != "active" {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Inactive" }))).into_response();
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "PIN required", "locked": true })),
+        )
+            .into_response();
+    }
+
+    let viewer_kind = classify_viewer_kind(&share.filename, share.folder_path.is_some());
+    if viewer_kind != "video" && viewer_kind != "audio" {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .header("Access-Control-Allow-Origin", "*")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(
+                serde_json::json!({
+                    "viewerKind": viewer_kind,
+                    "duration": 0,
+                    "directPlayable": true,
+                    "audioTracks": [],
+                    "subtitleTracks": [],
+                    "chapters": [],
+                    "tmdb": null
+                })
+                .to_string(),
+            ))
+            .unwrap();
     }
 
     let fast_mode = query.get("fast").map(|v| v == "1").unwrap_or(false);
@@ -458,6 +674,12 @@ async fn handle_meta(
         )
     };
 
+    let auth_qs = if share.has_pin {
+        format!("?auth={}", encode_uri_component(&compute_auth_token(&state, &share)))
+    } else {
+        String::new()
+    };
+
     let json = match meta {
         Some(m) => {
             let subs: Vec<serde_json::Value> = m
@@ -468,7 +690,7 @@ async fn handle_meta(
                     if let Some(obj) = v.as_object_mut() {
                         obj.insert(
                             "url".to_string(),
-                            serde_json::json!(format!("/sub/{}/{}.vtt", share.token, t.index)),
+                            serde_json::json!(format!("/sub/{}/{}.vtt{}", share.token, t.index, auth_qs)),
                         );
                     }
                     v
@@ -476,12 +698,14 @@ async fn handle_meta(
                 .collect();
             let mut val = serde_json::to_value(&m).unwrap();
             if let Some(obj) = val.as_object_mut() {
+                obj.insert("viewerKind".to_string(), serde_json::json!(viewer_kind));
                 obj.insert("tmdb".to_string(), serde_json::to_value(&tmdb).unwrap());
                 obj.insert("subtitleTracks".to_string(), serde_json::Value::Array(subs));
             }
             val
         }
         None => serde_json::json!({
+            "viewerKind": viewer_kind,
             "duration": 0,
             "directPlayable": true,
             "audioTracks": [],
@@ -504,12 +728,16 @@ async fn handle_stream(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
-    let Some(share) = state.get_share_by_token(&token) else {
-        return (StatusCode::NOT_FOUND, "No disponible").into_response();
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::GONE), msg).into_response();
+        }
     };
-    if share.status != "active" {
-        return (StatusCode::NOT_FOUND, "No disponible").into_response();
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (StatusCode::UNAUTHORIZED, "PIN required").into_response();
     }
     let Some(ffmpeg) = find_media_binary("ffmpeg") else {
         return (StatusCode::NOT_IMPLEMENTED, "ffmpeg no disponible en el equipo emisor.").into_response();
@@ -525,10 +753,13 @@ async fn handle_stream(
         .filter(|n: &f64| n.is_finite() && *n >= 0.0)
         .unwrap_or(0.0);
     let compat = query.get("compat").map(|v| v == "1").unwrap_or(false);
+    let q_raw = query.get("q").map(|s| s.as_str()).unwrap_or("orig");
+    let quality = if matches!(q_raw, "1080p" | "720p" | "480p") { q_raw } else { "orig" };
+    let audio_only = query.get("audioOnly").map(|v| v == "1").unwrap_or(false);
 
     let meta = probe_media_meta(&state, &share).await;
     let vcodec = meta.as_ref().and_then(|m| m.video_codec.as_deref());
-    let copy_video = !compat && can_copy_video_for_mp4(vcodec);
+    let copy_video = !compat && quality == "orig" && can_copy_video_for_mp4(vcodec);
     let selected_acodec = meta
         .as_ref()
         .and_then(|m| m.audio_tracks.iter().find(|t| t.index == audio_idx))
@@ -548,47 +779,14 @@ async fn handle_stream(
     }
     args.push("-i".into());
     args.push(fp.clone());
-    args.push("-map".into());
-    args.push("0:v:0".into());
-    args.push("-map".into());
-    args.push(format!("0:a:{}?", audio_idx));
-    args.push("-sn".into());
-    args.push("-dn".into());
 
-    if copy_video {
-        for a in video_mux_args(vcodec) {
-            args.push(a.to_string());
-        }
-    } else {
-        let enc = probe_best_h264_encoder(&state).await;
-        match enc.as_str() {
-            "h264_nvenc" => args.extend(
-                ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "18", "-pix_fmt", "yuv420p"]
-                    .iter()
-                    .map(|s| s.to_string()),
-            ),
-            "h264_amf" => args.extend(
-                ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18", "-pix_fmt", "yuv420p"]
-                    .iter()
-                    .map(|s| s.to_string()),
-            ),
-            "h264_qsv" => args.extend(
-                ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "18", "-pix_fmt", "yuv420p"]
-                    .iter()
-                    .map(|s| s.to_string()),
-            ),
-            _ => args.extend(
-                ["-c:v", "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p"]
-                    .iter()
-                    .map(|s| s.to_string()),
-            ),
-        }
-    }
-
-    if copy_audio {
-        args.extend(["-c:a".into(), "copy".into()]);
-    } else {
+    if audio_only {
         args.extend([
+            "-vn".into(),
+            "-map".into(),
+            format!("0:a:{}?", audio_idx),
+            "-sn".into(),
+            "-dn".into(),
             "-c:a".into(),
             "aac".into(),
             "-ac".into(),
@@ -596,10 +794,89 @@ async fn handle_stream(
             "-ar".into(),
             "48000".into(),
             "-b:a".into(),
-            "256k".into(),
+            "320k".into(),
             "-af".into(),
             "aresample=async=1:first_pts=0".into(),
         ]);
+    } else {
+        args.push("-map".into());
+        args.push("0:v:0".into());
+        args.push("-map".into());
+        args.push(format!("0:a:{}?", audio_idx));
+        args.push("-sn".into());
+        args.push("-dn".into());
+
+        if copy_video {
+            for a in video_mux_args(vcodec) {
+                args.push(a.to_string());
+            }
+        } else {
+            let q_preset: Option<(u32, &str, &str, &str, &str)> = match quality {
+                "480p" => Some((480, "1500k", "1800k", "3000k", "23")),
+                "720p" => Some((720, "4M", "4800k", "8M", "21")),
+                "1080p" => Some((1080, "8M", "9500k", "16M", "19")),
+                _ => None,
+            };
+            if let Some((h, _, _, _, _)) = q_preset {
+                args.push("-vf".into());
+                args.push(format!("scale=-2:'min({},ih)'", h));
+            }
+            let enc = probe_best_h264_encoder(&state).await;
+            match enc.as_str() {
+                "h264_nvenc" => {
+                    args.extend(["-c:v".into(), "h264_nvenc".into(), "-preset".into(), "p4".into()]);
+                    if let Some((_, br, max, buf, _)) = q_preset {
+                        args.extend(["-rc".into(), "vbr".into(), "-b:v".into(), br.into(), "-maxrate".into(), max.into(), "-bufsize".into(), buf.into()]);
+                    } else {
+                        args.extend(["-rc".into(), "vbr".into(), "-cq".into(), "18".into()]);
+                    }
+                    args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+                }
+                "h264_amf" => {
+                    args.extend(["-c:v".into(), "h264_amf".into(), "-quality".into(), "balanced".into()]);
+                    if let Some((_, br, max, buf, _)) = q_preset {
+                        args.extend(["-rc".into(), "vbr_peak".into(), "-b:v".into(), br.into(), "-maxrate".into(), max.into(), "-bufsize".into(), buf.into()]);
+                    } else {
+                        args.extend(["-rc".into(), "cqp".into(), "-qp_i".into(), "18".into(), "-qp_p".into(), "18".into()]);
+                    }
+                    args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+                }
+                "h264_qsv" => {
+                    args.extend(["-c:v".into(), "h264_qsv".into(), "-preset".into(), "faster".into()]);
+                    if let Some((_, br, max, buf, _)) = q_preset {
+                        args.extend(["-b:v".into(), br.into(), "-maxrate".into(), max.into(), "-bufsize".into(), buf.into()]);
+                    } else {
+                        args.extend(["-global_quality".into(), "18".into()]);
+                    }
+                    args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+                }
+                _ => {
+                    let preset = if q_preset.is_some() { "veryfast" } else { "fast" };
+                    let crf = q_preset.map(|x| x.4).unwrap_or("17");
+                    args.extend(["-c:v".into(), "libx264".into(), "-preset".into(), preset.into(), "-crf".into(), crf.into(), "-pix_fmt".into(), "yuv420p".into()]);
+                    if let Some((_, _, max, buf, _)) = q_preset {
+                        args.extend(["-maxrate".into(), max.into(), "-bufsize".into(), buf.into()]);
+                    }
+                }
+            }
+        }
+
+        if copy_audio {
+            args.extend(["-c:a".into(), "copy".into()]);
+        } else {
+            args.extend([
+                "-c:a".into(),
+                "aac".into(),
+                "-ac".into(),
+                "2".into(),
+                "-ar".into(),
+                "48000".into(),
+                "-b:a".into(),
+                "256k".into(),
+                "-af".into(),
+                "aresample=async=1:first_pts=0".into(),
+            ]);
+        }
     }
     args.extend([
         "-avoid_negative_ts".into(),
@@ -649,12 +926,73 @@ async fn handle_stream(
         .unwrap()
 }
 
+async fn handle_osubs_list(
+    State(state): State<Arc<AppState>>,
+    AxumPath(token): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err(_) => {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "tracks": [] }))).into_response();
+        }
+    };
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "PIN required", "locked": true })),
+        )
+            .into_response();
+    }
+    let auth_qs = if share.has_pin {
+        format!("?auth={}", encode_uri_component(&compute_auth_token(&state, &share)))
+    } else {
+        String::new()
+    };
+    let tracks: Vec<serde_json::Value> = fetch_opensubtitles_for_share(&state, &share)
+        .await
+        .into_iter()
+        .map(|mut t| {
+            if let Some(ref u) = t.url {
+                t.url = Some(format!("{}{}", u, auth_qs));
+            }
+            serde_json::to_value(t).unwrap()
+        })
+        .collect();
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header("Access-Control-Allow-Origin", "*")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(serde_json::json!({ "tracks": tracks }).to_string()))
+        .unwrap()
+}
+
 async fn handle_subs_list(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
-    let Some(share) = state.get_share_by_token(&token) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "tracks": [] }))).into_response();
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err(_) => {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "tracks": [] }))).into_response();
+        }
+    };
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "PIN required", "locked": true })),
+        )
+            .into_response();
+    }
+    let auth_qs = if share.has_pin {
+        format!("?auth={}", encode_uri_component(&compute_auth_token(&state, &share)))
+    } else {
+        String::new()
     };
     let tracks: Vec<serde_json::Value> = probe_media_meta(&state, &share)
         .await
@@ -666,7 +1004,7 @@ async fn handle_subs_list(
                     if let Some(obj) = v.as_object_mut() {
                         obj.insert(
                             "url".to_string(),
-                            serde_json::json!(format!("/sub/{}/{}.vtt", share.token, t.index)),
+                            serde_json::json!(format!("/sub/{}/{}.vtt{}", share.token, t.index, auth_qs)),
                         );
                     }
                     v
@@ -687,16 +1025,29 @@ async fn handle_subs_list(
 async fn handle_sub_vtt(
     State(state): State<Arc<AppState>>,
     AxumPath((token, file)): AxumPath<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
     method: Method,
+    headers: HeaderMap,
 ) -> Response {
-    let Some(share) = state.get_share_by_token(&token) else {
-        return (StatusCode::NOT_FOUND, "Subtítulo no encontrado.").into_response();
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::NOT_FOUND), msg).into_response();
+        }
     };
-    let idx: usize = match file.trim_end_matches(".vtt").parse() {
-        Ok(n) => n,
-        Err(_) => return (StatusCode::BAD_REQUEST, "Índice inválido.").into_response(),
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (StatusCode::UNAUTHORIZED, "PIN required").into_response();
+    }
+    let stem = file.trim_end_matches(".vtt");
+    let vtt = if stem.starts_with("os_") {
+        fetch_opensubtitle_vtt(&state, &share, stem).await
+    } else {
+        let Ok(idx) = stem.parse::<usize>() else {
+            return (StatusCode::BAD_REQUEST, "Índice inválido.").into_response();
+        };
+        extract_subtitle_vtt(&state, &share, idx).await
     };
-    let Some(vtt) = extract_subtitle_vtt(&state, &share, idx).await else {
+    let Some(vtt) = vtt else {
         return (StatusCode::NOT_FOUND, "No se pudo extraer la pista de subtítulos.").into_response();
     };
     Response::builder()
@@ -711,6 +1062,190 @@ async fn handle_sub_vtt(
             Body::from(vtt)
         })
         .unwrap()
+}
+
+fn find_largest_jpeg_sync(file_path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(file_path).ok()?;
+    let len = f.metadata().ok()?.len().min(24 * 1024 * 1024) as usize;
+    let mut buf = vec![0u8; len];
+    f.read_exact(&mut buf).ok()?;
+    let mut best: Option<&[u8]> = None;
+    let mut i = 0usize;
+    while i + 4 < buf.len() {
+        if buf[i] == 0xff && buf[i + 1] == 0xd8 && buf[i + 2] == 0xff {
+            let mut j = i + 3;
+            while j + 1 < buf.len() {
+                if buf[j] == 0xff && buf[j + 1] == 0xd9 {
+                    let slice = &buf[i..j + 2];
+                    if slice.len() >= 32 * 1024 && best.map(|b| slice.len() > b.len()).unwrap_or(true) {
+                        best = Some(slice);
+                    }
+                    i = j + 2;
+                    break;
+                }
+                j += 1;
+            }
+            if j + 1 >= buf.len() {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    best.map(|s| s.to_vec())
+}
+
+async fn handle_preview(
+    State(state): State<Arc<AppState>>,
+    AxumPath(token): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::GONE), msg).into_response();
+        }
+    };
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "PIN required", "locked": true })),
+        )
+            .into_response();
+    }
+    let kind = query.get("kind").map(|s| s.as_str()).unwrap_or("");
+    let auth_qs = if share.has_pin {
+        format!("&auth={}", encode_uri_component(&compute_auth_token(&state, &share)))
+    } else {
+        String::new()
+    };
+
+    if kind == "zip" {
+        if let Some(ref folder) = share.folder_path {
+            let Ok(plan) = scan_directory_for_zip(Path::new(folder)) else {
+                return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Carpeta no disponible" }))).into_response();
+            };
+            let entries: Vec<serde_json::Value> = plan
+                .entries
+                .into_iter()
+                .take(500)
+                .map(|e| serde_json::json!({ "path": e.rel_path, "size": e.size, "compressedSize": e.size, "isDir": false }))
+                .collect();
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "totalFiles": plan.file_count,
+                    "totalUncompressed": plan.total_raw_bytes,
+                    "entries": entries
+                })),
+            )
+                .into_response();
+        }
+        if let Some(ref fp) = share.file_path {
+            let fp_c = fp.clone();
+            let summary = tokio::task::spawn_blocking(move || inspect_zip_central_directory(Path::new(&fp_c), 500))
+                .await
+                .ok()
+                .flatten();
+            if let Some(s) = summary {
+                return (StatusCode::OK, Json(s)).into_response();
+            }
+        }
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "No se pudo inspeccionar el ZIP" }))).into_response();
+    }
+
+    if kind == "text" {
+        let Some(ref fp) = share.file_path else {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Archivo no disponible" }))).into_response();
+        };
+        let Ok(mut f) = tokio::fs::File::open(fp).await else {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Error abriendo archivo" }))).into_response();
+        };
+        let max_len: usize = 512 * 1024;
+        let to_read = (share.size as usize).min(max_len);
+        let mut buf = vec![0u8; to_read];
+        let _ = f.read_exact(&mut buf).await;
+        let ext = Path::new(&share.filename)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| format!(".{}", s.to_lowercase()))
+            .unwrap_or_default();
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "content": String::from_utf8_lossy(&buf).to_string(),
+                "truncated": share.size > (max_len as u64),
+                "totalBytes": share.size,
+                "ext": ext
+            })),
+        )
+            .into_response();
+    }
+
+    if kind == "image" || kind == "cover" {
+        if kind == "image" && classify_viewer_kind(&share.filename, false) == "image" {
+            let loc = format!(
+                "/dl/{}/{}?inline=1{}",
+                share.token,
+                encode_uri_component(&share.filename),
+                auth_qs
+            );
+            return Response::builder()
+                .status(StatusCode::FOUND)
+                .header(header::LOCATION, loc)
+                .body(Body::empty())
+                .unwrap();
+        }
+        if kind == "image" && classify_viewer_kind(&share.filename, false) == "raw_image" {
+            if let Some(ref fp) = share.file_path {
+                let p = Path::new(fp).to_path_buf();
+                if let Ok(Some(jpeg)) = tokio::task::spawn_blocking(move || find_largest_jpeg_sync(&p)).await {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "image/jpeg")
+                        .header(header::CONTENT_LENGTH, jpeg.len().to_string())
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(Body::from(jpeg))
+                        .unwrap();
+                }
+            }
+        }
+        let Some(ffmpeg) = find_media_binary("ffmpeg") else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Some(ref fp) = share.file_path else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let args: Vec<&str> = if kind == "cover" {
+            vec!["-hide_banner", "-v", "error", "-i", fp.as_str(), "-an", "-map", "0:v:0", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"]
+        } else {
+            vec!["-hide_banner", "-v", "error", "-i", fp.as_str(), "-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"]
+        };
+        let Ok(out) = Command::new(ffmpeg)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .await
+        else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if !out.status.success() || out.stdout.len() < 64 {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CONTENT_LENGTH, out.stdout.len().to_string())
+            .header("Access-Control-Allow-Origin", "*")
+            .body(Body::from(out.stdout))
+            .unwrap();
+    }
+
+    (StatusCode::BAD_REQUEST, "Unsupported preview kind").into_response()
 }
 
 async fn handle_room(
@@ -858,12 +1393,15 @@ pub async fn start_streaming_server(state: Arc<AppState>) -> u16 {
         .route("/watch.js", any(handle_watch_js))
         .route("/watch/{token}", any(handle_watch_page))
         .route("/watch/{token}/{*name}", any(handle_watch_page_named))
+        .route("/auth/{token}", any(handle_auth))
+        .route("/preview/{token}", get(handle_preview))
         .route("/dl/{token}", any(handle_download))
         .route("/dl/{token}/{*name}", any(handle_download_named))
         .route("/m3u/{token}", any(handle_m3u))
         .route("/m3u/{token}/{*name}", any(handle_m3u_named))
         .route("/meta/{token}", get(handle_meta))
         .route("/stream/{token}", get(handle_stream))
+        .route("/osubs/{token}", get(handle_osubs_list))
         .route("/subs/{token}", get(handle_subs_list))
         .route("/sub/{token}/{file}", any(handle_sub_vtt))
         .route("/room/{token}", any(handle_room))
@@ -962,9 +1500,21 @@ pub async fn share_disk_paths(
     provider: &str,
     litterbox_expiry: &str,
 ) -> Result<Vec<ShareRecord>, String> {
+    share_disk_paths_with_security(state, file_paths, provider, litterbox_expiry, None, None, None).await
+}
+
+pub async fn share_disk_paths_with_security(
+    state: &Arc<AppState>,
+    file_paths: Vec<String>,
+    provider: &str,
+    litterbox_expiry: &str,
+    pin: Option<String>,
+    max_downloads: Option<u64>,
+    ttl_minutes: Option<u64>,
+) -> Result<Vec<ShareRecord>, String> {
     let valid: Vec<String> = file_paths
         .into_iter()
-        .filter(|fp| Path::new(fp).is_file())
+        .filter(|fp| Path::new(fp).is_file() || Path::new(fp).is_dir())
         .collect();
     if valid.is_empty() {
         return Ok(Vec::new());
@@ -972,6 +1522,11 @@ pub async fn share_disk_paths(
 
     let prov = normalize_provider(Some(provider), "cloudflare");
     let expiry = normalize_expiry(Some(litterbox_expiry), "24h");
+    let clean_pin = pin.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let clean_max_dl = max_downloads.filter(|&n| n > 0);
+    let cf_expires_at = ttl_minutes
+        .filter(|&m| m > 0)
+        .map(|m| now_ms() + m.saturating_mul(60_000));
 
     let mut tunnel_public_url: Option<String> = None;
     if prov == "cloudflare" {
@@ -988,20 +1543,35 @@ pub async fn share_disk_paths(
 
     let mut records = Vec::new();
     for fp in valid {
-        let meta = tokio::fs::metadata(&fp)
-            .await
-            .map_err(|e| format!("Error leyendo archivo: {}", e))?;
-        let size = meta.len();
-        let filename = Path::new(&fp)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("archivo")
-            .to_string();
-        let mime_type = infer_mime_type(&filename);
+        let is_dir = Path::new(&fp).is_dir();
+        let (filename, size, mime_type, file_path_opt, folder_path_opt, file_count_opt, sample_files_opt) = if is_dir {
+            let plan = scan_directory_for_zip(Path::new(&fp))?;
+            (
+                plan.zip_filename,
+                plan.total_zip_bytes,
+                "application/zip".to_string(),
+                None,
+                Some(fp.clone()),
+                Some(plan.file_count),
+                Some(plan.sample_files),
+            )
+        } else {
+            let meta = tokio::fs::metadata(&fp)
+                .await
+                .map_err(|e| format!("Error leyendo archivo: {}", e))?;
+            let fname = Path::new(&fp)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("archivo")
+                .to_string();
+            let mime = infer_mime_type(&fname);
+            (fname, meta.len(), mime, Some(fp.clone()), None, None, None)
+        };
 
         if prov == "cloudflare" {
             let token = generate_token(18);
-            let route = if is_video_filename(&filename) { "watch" } else { "dl" };
+            let viewer_kind = classify_viewer_kind(&filename, is_dir);
+            let route = if viewer_kind == "binary" { "dl" } else { "watch" };
             let url = format!(
                 "{}/{}/{}/{}",
                 tunnel_public_url.as_deref().unwrap_or(""),
@@ -1015,11 +1585,17 @@ pub async fn share_disk_paths(
                 filename,
                 size,
                 mime_type,
-                file_path: Some(fp),
+                file_path: file_path_opt,
+                folder_path: folder_path_opt,
+                file_count: file_count_opt,
+                sample_files: sample_files_opt,
                 provider: "cloudflare".to_string(),
                 url: url.clone(),
                 created_at: now_ms(),
-                expires_at: None,
+                expires_at: cf_expires_at,
+                pin: clean_pin.clone(),
+                has_pin: clean_pin.is_some(),
+                max_downloads: clean_max_dl,
                 bytes_served: 0,
                 downloads_count: 0,
                 active_downloaders: 0,
@@ -1030,6 +1606,7 @@ pub async fn share_disk_paths(
                 let rec_bg = rec.clone();
                 tokio::spawn(async move {
                     let _ = probe_media_meta(&st_bg, &rec_bg).await;
+                    let _ = fetch_opensubtitles_for_share(&st_bg, &rec_bg).await;
                 });
             }
             let ready = wait_for_url_ready(state, &rec.url, 25_000).await;
@@ -1046,11 +1623,17 @@ pub async fn share_disk_paths(
                 filename,
                 size,
                 mime_type,
-                file_path: Some(fp),
+                file_path: file_path_opt,
+                folder_path: folder_path_opt,
+                file_count: file_count_opt,
+                sample_files: sample_files_opt,
                 provider: "litterbox".to_string(),
                 url,
                 created_at: now_ms(),
                 expires_at: Some(expires_at),
+                pin: None,
+                has_pin: false,
+                max_downloads: None,
                 bytes_served: 0,
                 downloads_count: 0,
                 active_downloaders: 0,
@@ -1065,11 +1648,17 @@ pub async fn share_disk_paths(
                 filename,
                 size,
                 mime_type,
-                file_path: Some(fp),
+                file_path: file_path_opt,
+                folder_path: folder_path_opt,
+                file_count: file_count_opt,
+                sample_files: sample_files_opt,
                 provider: "gofile".to_string(),
                 url,
                 created_at: now_ms(),
                 expires_at: None,
+                pin: None,
+                has_pin: false,
+                max_downloads: None,
                 bytes_served: 0,
                 downloads_count: 0,
                 active_downloaders: 0,
@@ -1161,6 +1750,32 @@ async fn ui_share_status(
     Json(serde_json::json!({ "ok": true }))
 }
 
+async fn ui_share_policy(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let exp_opt = if body.get("ttlMinutes").is_some() {
+        let m = body.get("ttlMinutes").and_then(|v| v.as_u64()).unwrap_or(0);
+        Some(if m > 0 { Some(now_ms() + m.saturating_mul(60_000)) } else { None })
+    } else {
+        None
+    };
+    let max_opt = if body.get("maxDownloads").is_some() {
+        let n = body.get("maxDownloads").and_then(|v| v.as_u64()).unwrap_or(0);
+        Some(if n > 0 { Some(n) } else { None })
+    } else {
+        None
+    };
+    let pin_opt = if body.get("pin").is_some() {
+        Some(body.get("pin").and_then(|v| v.as_str()).map(String::from))
+    } else {
+        None
+    };
+    let updated = state.update_share_policy(id, exp_opt, max_opt, pin_opt);
+    Json(serde_json::json!({ "ok": updated.is_some(), "share": updated }))
+}
+
 async fn ui_share_paths(
     State(state): State<Arc<AppState>>,
     Json(body): Json<serde_json::Value>,
@@ -1179,8 +1794,11 @@ async fn ui_share_paths(
         .get("expiry")
         .and_then(|v| v.as_str())
         .unwrap_or(&cfg.litterbox_expiry);
+    let pin = body.get("pin").and_then(|v| v.as_str()).map(String::from);
+    let max_dl = body.get("maxDownloads").and_then(|v| v.as_u64());
+    let ttl_min = body.get("ttlMinutes").and_then(|v| v.as_u64());
 
-    match share_disk_paths(&state, paths, prov, exp).await {
+    match share_disk_paths_with_security(&state, paths, prov, exp, pin, max_dl, ttl_min).await {
         Ok(records) => {
             if !records.is_empty() {
                 crate::win_native::show_tray_balloon(
@@ -1209,6 +1827,9 @@ async fn ui_pick_and_share(
         .and_then(|v| v.as_str())
         .unwrap_or(&cfg.litterbox_expiry)
         .to_string();
+    let pin = body.get("pin").and_then(|v| v.as_str()).map(String::from);
+    let max_dl = body.get("maxDownloads").and_then(|v| v.as_u64());
+    let ttl_min = body.get("ttlMinutes").and_then(|v| v.as_u64());
 
     let files = tokio::task::spawn_blocking(crate::win_native::pick_files_native)
         .await
@@ -1216,7 +1837,39 @@ async fn ui_pick_and_share(
     if files.is_empty() {
         return Json(serde_json::json!({ "ok": true, "canceled": true, "records": [] })).into_response();
     }
-    match share_disk_paths(&state, files, &prov, &exp).await {
+    match share_disk_paths_with_security(&state, files, &prov, &exp, pin, max_dl, ttl_min).await {
+        Ok(records) => Json(serde_json::json!({ "ok": true, "records": records })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+async fn ui_pick_folder_and_share(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let cfg = state.config_snapshot();
+    let prov = body
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&cfg.default_provider)
+        .to_string();
+    let exp = body
+        .get("expiry")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&cfg.litterbox_expiry)
+        .to_string();
+    let pin = body.get("pin").and_then(|v| v.as_str()).map(String::from);
+    let max_dl = body.get("maxDownloads").and_then(|v| v.as_u64());
+    let ttl_min = body.get("ttlMinutes").and_then(|v| v.as_u64());
+
+    let folder = tokio::task::spawn_blocking(crate::win_native::pick_folder_native)
+        .await
+        .ok()
+        .flatten();
+    let Some(folder_path) = folder else {
+        return Json(serde_json::json!({ "ok": true, "canceled": true, "records": [] })).into_response();
+    };
+    match share_disk_paths_with_security(&state, vec![folder_path], &prov, &exp, pin, max_dl, ttl_min).await {
         Ok(records) => Json(serde_json::json!({ "ok": true, "records": records })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -1244,8 +1897,10 @@ pub async fn start_dashboard_server(state: Arc<AppState>) -> Result<(), String> 
         .route("/api/install-cf", post(ui_install_cf))
         .route("/api/tunnel/regen", post(ui_regen_tunnel))
         .route("/api/share/status", post(ui_share_status))
+        .route("/api/share/policy", post(ui_share_policy))
         .route("/api/share-paths", post(ui_share_paths))
         .route("/api/pick-and-share", post(ui_pick_and_share))
+        .route("/api/pick-folder-and-share", post(ui_pick_folder_and_share))
         .route("/api/update/run", post(ui_run_update))
         .with_state(state);
 

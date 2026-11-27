@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::stream;
 use regex::Regex;
 use reqwest::multipart::{Form, Part};
 use tokio_util::io::ReaderStream;
@@ -15,19 +16,31 @@ const LITTERBOX_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub async fn upload_to_litterbox(
     state: &Arc<AppState>,
-    file_path: &Path,
+    source_path: &Path,
     filename: &str,
     size: u64,
     expiry: &str,
 ) -> Result<(String, u64), String> {
-    if size > LITTERBOX_MAX_BYTES {
-        return Err("Litterbox admite un máximo de 1 GB por archivo. Usa Túnel Cloudflare o Gofile.".to_string());
-    }
-    let file = tokio::fs::File::open(file_path)
-        .await
-        .map_err(|e| format!("No se pudo leer el archivo: {}", e))?;
-    let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
-    let part = Part::stream_with_length(body, size).file_name(filename.to_string());
+    let is_dir = source_path.is_dir();
+    let (body, resolved_size) = if is_dir {
+        let plan = crate::zip_stream::scan_directory_for_zip(source_path)?;
+        let zsize = plan.total_zip_bytes;
+        if zsize > LITTERBOX_MAX_BYTES {
+            return Err("Litterbox admite un máximo de 1 GB por archivo. Usa Túnel Cloudflare o Gofile.".to_string());
+        }
+        let rx = crate::zip_stream::create_zip_channel_stream(plan);
+        let strm = stream::unfold(rx, |mut r| async move { r.recv().await.map(|item| (item, r)) });
+        (reqwest::Body::wrap_stream(strm), zsize)
+    } else {
+        if size > LITTERBOX_MAX_BYTES {
+            return Err("Litterbox admite un máximo de 1 GB por archivo. Usa Túnel Cloudflare o Gofile.".to_string());
+        }
+        let file = tokio::fs::File::open(source_path)
+            .await
+            .map_err(|e| format!("No se pudo leer el archivo: {}", e))?;
+        (reqwest::Body::wrap_stream(ReaderStream::with_capacity(file, 512 * 1024)), size)
+    };
+    let part = Part::stream_with_length(body, resolved_size).file_name(filename.to_string());
     let form = Form::new()
         .text("reqtype", "fileupload")
         .text("time", expiry.to_string())
@@ -57,7 +70,7 @@ pub async fn upload_to_litterbox(
 
 pub async fn upload_to_gofile(
     state: &Arc<AppState>,
-    file_path: &Path,
+    source_path: &Path,
     filename: &str,
     size: u64,
 ) -> Result<String, String> {
@@ -78,11 +91,20 @@ pub async fn upload_to_gofile(
         .unwrap_or("upload");
 
     let endpoint = format!("https://{}.gofile.io/contents/uploadfile", server_name);
-    let file = tokio::fs::File::open(file_path)
-        .await
-        .map_err(|e| format!("No se pudo leer el archivo: {}", e))?;
-    let body = reqwest::Body::wrap_stream(ReaderStream::new(file));
-    let part = Part::stream_with_length(body, size).file_name(filename.to_string());
+    let is_dir = source_path.is_dir();
+    let (body, resolved_size) = if is_dir {
+        let plan = crate::zip_stream::scan_directory_for_zip(source_path)?;
+        let zsize = plan.total_zip_bytes;
+        let rx = crate::zip_stream::create_zip_channel_stream(plan);
+        let strm = stream::unfold(rx, |mut r| async move { r.recv().await.map(|item| (item, r)) });
+        (reqwest::Body::wrap_stream(strm), zsize)
+    } else {
+        let file = tokio::fs::File::open(source_path)
+            .await
+            .map_err(|e| format!("No se pudo leer el archivo: {}", e))?;
+        (reqwest::Body::wrap_stream(ReaderStream::with_capacity(file, 512 * 1024)), size)
+    };
+    let part = Part::stream_with_length(body, resolved_size).file_name(filename.to_string());
     let form = Form::new().part("file", part);
 
     let resp = state
@@ -125,8 +147,13 @@ fn clean_filename_generic(filename: &str) -> String {
     ws_re.replace_all(&s, " ").trim().to_string()
 }
 
-fn parse_media_filename(filename: &str) -> (String, Option<String>, String) {
+fn parse_media_filename(filename: &str) -> (String, Option<String>, String, Option<u32>, Option<u32>, Option<String>) {
     let ext_re = Regex::new(r"(?i)\.(mkv|mp4|m4v|webm|mov|avi|ts|m2ts|wmv|flv|ogv|mpg|mpeg)$").unwrap();
+    let imdb_re = Regex::new(r"(?i)\b(tt\d{7,9})\b").unwrap();
+    let explicit_imdb = imdb_re
+        .captures(filename)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_lowercase());
     let no_ext = ext_re.replace(filename, "");
     let ep_re = Regex::new(r"(?i)(.*?)[ ._\[\-](?:S(\d+)E(\d+)|(\d+)x(\d+))").unwrap();
     if let Some(caps) = ep_re.captures(&no_ext) {
@@ -137,30 +164,48 @@ fn parse_media_filename(filename: &str) -> (String, Option<String>, String) {
             clean_filename_generic(raw_title),
             Some(format!("Temporada {} - Episodio {}", s_num, e_num)),
             "tv".to_string(),
+            Some(s_num),
+            Some(e_num),
+            explicit_imdb,
         );
     }
-    (clean_filename_generic(filename), None, "movie".to_string())
+    (clean_filename_generic(filename), None, "movie".to_string(), None, None, explicit_imdb)
 }
 
 pub async fn lookup_tmdb_for_filename(state: &Arc<AppState>, filename: &str) -> Option<TmdbMediaInfo> {
-    let (clean_title, ep_info, media_type) = parse_media_filename(filename);
-    if clean_title.is_empty() {
+    let (clean_title, ep_info, media_type, season, episode, explicit_imdb) = parse_media_filename(filename);
+    if clean_title.is_empty() && explicit_imdb.is_none() {
         return None;
     }
 
     let fallback = TmdbMediaInfo {
-        title: clean_title.clone(),
+        title: if clean_title.is_empty() {
+            explicit_imdb.clone().unwrap_or_else(|| filename.to_string())
+        } else {
+            clean_title.clone()
+        },
         ep_info: ep_info.clone(),
         poster_url: None,
         tmdb_url: None,
         media_type: media_type.clone(),
+        imdb_id: explicit_imdb.clone(),
+        season,
+        episode,
     };
+    if clean_title.is_empty() {
+        return Some(fallback);
+    }
 
     let cache_key = format!("{}:{}", media_type, clean_title.to_lowercase());
     if let Some(cached) = state.tmdb_cache.lock().await.get(&cache_key).cloned() {
         return Some(match cached {
             Some(mut info) => {
                 info.ep_info = ep_info;
+                info.season = season;
+                info.episode = episode;
+                if explicit_imdb.is_some() {
+                    info.imdb_id = explicit_imdb;
+                }
                 info
             }
             None => fallback,
@@ -214,11 +259,34 @@ pub async fn lookup_tmdb_for_filename(state: &Arc<AppState>, filename: &str) -> 
             .and_then(|v| v.as_str())
             .filter(|s| s.starts_with('/'))
             .map(|p| format!("https://image.tmdb.org/t/p/w500{}", p));
-        let tmdb_url = first
-            .get("id")
-            .and_then(|v| v.as_u64())
-            .filter(|&id| id > 0)
-            .map(|id| format!("https://www.themoviedb.org/{}/{}", view_base, id));
+        let tmdb_id = first.get("id").and_then(|v| v.as_u64()).filter(|&id| id > 0);
+        let tmdb_url = tmdb_id.map(|id| format!("https://www.themoviedb.org/{}/{}", view_base, id));
+
+        let mut imdb_id = explicit_imdb.clone();
+        if imdb_id.is_none() {
+            if let Some(tid) = tmdb_id {
+                let ext_url = format!(
+                    "https://api.themoviedb.org/3/{}/{}/external_ids?api_key={}",
+                    view_base, tid, TMDB_API_KEY
+                );
+                if let Ok(ext_resp) = state
+                    .http_client
+                    .get(&ext_url)
+                    .timeout(Duration::from_millis(2500))
+                    .send()
+                    .await
+                {
+                    if let Ok(ext_json) = ext_resp.json::<serde_json::Value>().await {
+                        if let Some(raw_imdb) = ext_json.get("imdb_id").and_then(|v| v.as_str()) {
+                            let tr = raw_imdb.trim().to_lowercase();
+                            if tr.starts_with("tt") && tr.len() >= 7 {
+                                imdb_id = Some(tr);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         let info = TmdbMediaInfo {
             title: final_title,
@@ -226,6 +294,9 @@ pub async fn lookup_tmdb_for_filename(state: &Arc<AppState>, filename: &str) -> 
             poster_url,
             tmdb_url,
             media_type: media_type.clone(),
+            imdb_id,
+            season,
+            episode,
         };
         state
             .tmdb_cache
