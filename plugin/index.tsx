@@ -44,8 +44,16 @@ import { refreshBrowserRpcNow, startBrowserRpcSync, stopBrowserRpcSync } from ".
 import type { LitterboxExpiry, ShareProviderId, ShareRecord, ShareSecurityOptions, WebFolderEntryMeta } from "./types";
 
 const PROVIDER_ORDER: ShareProviderId[] = ["cloudflare", "litterbox", "gofile", "webrtc"];
-const MAX_DL_OPTIONS: Array<number | null> = [null, 1, 3, 5, 10];
-const TTL_OPTIONS: Array<number | null> = [null, 15, 60, 360, 1440];
+const TTL_OPTIONS: Array<{ value: number | null; label: string; }> = [
+    { value: null, label: "∞" },
+    { value: 5, label: "5m" },
+    { value: 15, label: "15m" },
+    { value: 30, label: "30m" },
+    { value: 60, label: "1h" },
+    { value: 360, label: "6h" },
+    { value: 1440, label: "24h" },
+    { value: 10080, label: "7d" }
+];
 const LITTERBOX_EXPIRY_OPTIONS: LitterboxExpiry[] = ["1h", "12h", "24h", "72h"];
 
 const DiscordP2PIcon: IconComponent = ({ height = 20, width = 20, className }) => (
@@ -721,6 +729,7 @@ function StagedAttachmentCard({ entry, onRemove }: {
 function fmtTtlChipLabel(ttl: number | null): string {
     if (!ttl) return "∞";
     if (ttl < 60) return `${ttl}m`;
+    if (ttl >= 2880 && ttl % 1440 === 0) return `${Math.round(ttl / 1440)}d`;
     return `${Math.round(ttl / 60)}h`;
 }
 
@@ -732,6 +741,9 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
     const [selectedMethod, setSelectedMethod] = useState<ShareProviderId>(settings.store.defaultMethod || "cloudflare");
     const [menuOpen, setMenuOpen] = useState(false);
     const [pinOpen, setPinOpen] = useState(false);
+    const [maxDlOpen, setMaxDlOpen] = useState(false);
+    const [maxDlDraft, setMaxDlDraft] = useState("");
+    const [ttlMenuOpen, setTtlMenuOpen] = useState(false);
     const [lbExp, setLbExp] = useState<LitterboxExpiry>(settings.store.litterboxExpiry || "24h");
     const [installingCf, setInstallingCf] = useState(false);
     const [coords, setCoords] = useState<{ right: number; bottom: number; } | null>(null);
@@ -742,6 +754,10 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
     useEffect(() => {
         setSelectedMethod(settings.store.defaultMethod || "cloudflare");
     }, [pending.length]);
+
+    useEffect(() => {
+        setMaxDlDraft(sec.maxDownloads ? String(sec.maxDownloads) : "");
+    }, [sec.maxDownloads]);
 
     useLayoutEffect(() => {
         if (!textAreaEl) {
@@ -768,15 +784,26 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
     }, [textAreaEl, pending.length]);
 
     useEffect(() => {
-        if (!menuOpen) return;
+        if (!menuOpen && !ttlMenuOpen) return;
         const onDocMouseDown = (e: MouseEvent) => {
             if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
                 setMenuOpen(false);
+                setTtlMenuOpen(false);
+            }
+        };
+        const onDocKeyDown = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setMenuOpen(false);
+                setTtlMenuOpen(false);
             }
         };
         document.addEventListener("mousedown", onDocMouseDown, { capture: true });
-        return () => document.removeEventListener("mousedown", onDocMouseDown, { capture: true });
-    }, [menuOpen]);
+        document.addEventListener("keydown", onDocKeyDown, { capture: true });
+        return () => {
+            document.removeEventListener("mousedown", onDocMouseDown, { capture: true });
+            document.removeEventListener("keydown", onDocKeyDown, { capture: true });
+        };
+    }, [menuOpen, ttlMenuOpen]);
 
     if (!coords) return null;
 
@@ -797,23 +824,11 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
         }
     }
 
-    function cycleMaxDownloads() {
-        const idx = MAX_DL_OPTIONS.indexOf(sec.maxDownloads);
-        const next = MAX_DL_OPTIONS[(idx + 1) % MAX_DL_OPTIONS.length];
-        updateDraftSecurity({ maxDownloads: next });
-    }
-
-    function cycleTtl() {
-        const idx = TTL_OPTIONS.indexOf(sec.ttlMinutes);
-        const next = TTL_OPTIONS[(idx + 1) % TTL_OPTIONS.length];
-        updateDraftSecurity({ ttlMinutes: next });
-    }
-
-    function cycleLitterboxExpiry() {
-        const idx = LITTERBOX_EXPIRY_OPTIONS.indexOf(lbExp);
-        const next = LITTERBOX_EXPIRY_OPTIONS[(idx + 1) % LITTERBOX_EXPIRY_OPTIONS.length];
-        settings.store.litterboxExpiry = next;
-        setLbExp(next);
+    function handleMaxDlChange(raw: string) {
+        const digits = raw.replace(/\D+/g, "");
+        setMaxDlDraft(digits);
+        const parsed = Number.parseInt(digits, 10);
+        updateDraftSecurity({ maxDownloads: Number.isFinite(parsed) && parsed > 0 ? parsed : null });
     }
 
     return ReactDOM.createPortal(
@@ -885,7 +900,11 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                                 type="button"
                                 className="vc-dp2p-sec-chip-btn"
                                 title="Proteger con PIN"
-                                onClick={() => setPinOpen(v => !v)}
+                                onClick={() => {
+                                    setTtlMenuOpen(false);
+                                    setMenuOpen(false);
+                                    setPinOpen(v => !v);
+                                }}
                             >
                                 <LockChipIcon />
                                 {!pinOpen && <span>{sec.pin.trim() ? "PIN" : ""}</span>}
@@ -899,6 +918,13 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                                     autoFocus
                                     value={sec.pin}
                                     onChange={e => updateDraftSecurity({ pin: e.target.value })}
+                                    onKeyDown={e => {
+                                        if (e.key === "Enter" || e.key === "Escape") {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setPinOpen(false);
+                                        }
+                                    }}
                                     onBlur={() => {
                                         if (!sec.pin.trim()) setPinOpen(false);
                                     }}
@@ -906,37 +932,119 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                             )}
                         </div>
 
-                        <button
-                            type="button"
-                            className={`vc-dp2p-sec-chip vc-dp2p-sec-chip-btn ${sec.maxDownloads ? "vc-dp2p-sec-chip-active" : ""}`}
-                            title="Límite de descargas (autodestrucción)"
-                            onClick={cycleMaxDownloads}
-                        >
-                            <LimitChipIcon />
-                            <span>{sec.maxDownloads ? `${sec.maxDownloads}x` : "∞"}</span>
-                        </button>
+                        <div className={`vc-dp2p-sec-chip ${sec.maxDownloads || maxDlOpen ? "vc-dp2p-sec-chip-active" : ""}`}>
+                            <button
+                                type="button"
+                                className="vc-dp2p-sec-chip-btn"
+                                title="Límite de descargas (autodestrucción)"
+                                onClick={() => {
+                                    setTtlMenuOpen(false);
+                                    setMenuOpen(false);
+                                    setMaxDlOpen(v => !v);
+                                }}
+                            >
+                                <LimitChipIcon />
+                                {!maxDlOpen && <span>{sec.maxDownloads ? `${sec.maxDownloads}x` : "∞"}</span>}
+                            </button>
+                            {maxDlOpen && (
+                                <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    className="vc-dp2p-sec-num-input"
+                                    placeholder="∞"
+                                    maxLength={4}
+                                    autoFocus
+                                    value={maxDlDraft}
+                                    onChange={e => handleMaxDlChange(e.target.value)}
+                                    onKeyDown={e => {
+                                        if (e.key === "Enter" || e.key === "Escape") {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setMaxDlOpen(false);
+                                        }
+                                    }}
+                                    onBlur={() => setMaxDlOpen(false)}
+                                />
+                            )}
+                        </div>
 
-                        <button
-                            type="button"
-                            className={`vc-dp2p-sec-chip vc-dp2p-sec-chip-btn ${sec.ttlMinutes ? "vc-dp2p-sec-chip-active" : ""}`}
-                            title="Caducidad del enlace"
-                            onClick={cycleTtl}
-                        >
-                            <ClockChipIcon />
-                            <span>{fmtTtlChipLabel(sec.ttlMinutes)}</span>
-                        </button>
+                        <div className="vc-dp2p-sec-ttl-wrap">
+                            <button
+                                type="button"
+                                className={`vc-dp2p-sec-chip vc-dp2p-sec-chip-btn ${sec.ttlMinutes || ttlMenuOpen ? "vc-dp2p-sec-chip-active" : ""}`}
+                                title="Tiempo límite del enlace"
+                                onClick={() => {
+                                    setMenuOpen(false);
+                                    setMaxDlOpen(false);
+                                    setTtlMenuOpen(v => !v);
+                                }}
+                            >
+                                <ClockChipIcon />
+                                <span>{fmtTtlChipLabel(sec.ttlMinutes)}</span>
+                            </button>
+                            {ttlMenuOpen && (
+                                <div className="vc-dp2p-ttl-menu" role="listbox" aria-label="Tiempo límite">
+                                    {TTL_OPTIONS.map(opt => {
+                                        const isActive = sec.ttlMinutes === opt.value;
+                                        return (
+                                            <button
+                                                key={opt.label}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={isActive}
+                                                className={`vc-dp2p-ttl-item ${isActive ? "vc-dp2p-ttl-item-active" : ""}`}
+                                                onClick={() => {
+                                                    updateDraftSecurity({ ttlMinutes: opt.value });
+                                                    setTtlMenuOpen(false);
+                                                }}
+                                            >
+                                                {opt.label}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
                     </div>
                 ) : selectedMethod === "litterbox" ? (
                     <div className="vc-dp2p-sec-bar">
-                        <button
-                            type="button"
-                            className="vc-dp2p-sec-chip vc-dp2p-sec-chip-btn vc-dp2p-sec-chip-active"
-                            title="Caducidad en Litterbox"
-                            onClick={cycleLitterboxExpiry}
-                        >
-                            <ClockChipIcon />
-                            <span>{lbExp}</span>
-                        </button>
+                        <div className="vc-dp2p-sec-ttl-wrap">
+                            <button
+                                type="button"
+                                className="vc-dp2p-sec-chip vc-dp2p-sec-chip-btn vc-dp2p-sec-chip-active"
+                                title="Caducidad en Litterbox"
+                                onClick={() => {
+                                    setMenuOpen(false);
+                                    setTtlMenuOpen(v => !v);
+                                }}
+                            >
+                                <ClockChipIcon />
+                                <span>{lbExp}</span>
+                            </button>
+                            {ttlMenuOpen && (
+                                <div className="vc-dp2p-ttl-menu" role="listbox" aria-label="Caducidad en Litterbox">
+                                    {LITTERBOX_EXPIRY_OPTIONS.map(exp => {
+                                        const isActive = lbExp === exp;
+                                        return (
+                                            <button
+                                                key={exp}
+                                                type="button"
+                                                role="option"
+                                                aria-selected={isActive}
+                                                className={`vc-dp2p-ttl-item ${isActive ? "vc-dp2p-ttl-item-active" : ""}`}
+                                                onClick={() => {
+                                                    settings.store.litterboxExpiry = exp;
+                                                    setLbExp(exp);
+                                                    setTtlMenuOpen(false);
+                                                }}
+                                            >
+                                                {exp}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
                     </div>
                 ) : null}
 
@@ -945,7 +1053,10 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                     className="vc-dp2p-method-pill"
                     disabled={Boolean(sendStatus)}
                     title={`${activeMeta.name} — ${activeMeta.limitText}`}
-                    onClick={() => setMenuOpen(prev => !prev)}
+                    onClick={() => {
+                        setTtlMenuOpen(false);
+                        setMenuOpen(prev => !prev);
+                    }}
                 >
                     <span>{sendStatus || activeMeta.label}</span>
                     <span className="vc-dp2p-method-caret">{menuOpen ? "▲" : "▼"}</span>
