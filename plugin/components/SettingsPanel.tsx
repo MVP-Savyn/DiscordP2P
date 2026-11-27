@@ -7,8 +7,8 @@ import { Paragraph } from "@components/Paragraph";
 import { Margins } from "@utils/margins";
 import { showToast, useState } from "@webpack/common";
 
-import { controller, usePluginState } from "../controller";
-import { settings } from "../settings";
+import { controller, Native, usePluginState } from "../controller";
+import { FIXED_RPC_CLIENT_ID, settings } from "../settings";
 import { openActiveSharesModal } from "./ActiveSharesModal";
 
 const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame");
@@ -16,10 +16,12 @@ const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame")
 export function SettingsPanel() {
     const state = usePluginState();
     const [busy, setBusy] = useState(false);
-    const { enableRichPresence, rpcClientId } = settings.use(["enableRichPresence", "rpcClientId"]);
+    const [checkingUpdate, setCheckingUpdate] = useState(false);
+    const [availableUpdate, setAvailableUpdate] = useState<{ latestVersion: string; installerUrl: string; releaseUrl: string; } | null>(null);
+    const { enableRichPresence } = settings.use(["enableRichPresence"]);
     const gameActivityEnabled = ShowCurrentGame?.useSetting?.() ?? true;
 
-    const appId = (rpcClientId || "1512598323725602878").trim() || "1512598323725602878";
+    const appId = FIXED_RPC_CLIENT_ID;
     const ignorePlugin = PlainSettings.plugins.IgnoreActivities as Record<string, any> | undefined;
     const ignoredIds = String(ignorePlugin?.idsList || "");
     const ignoreWatchingBlocked = Boolean(
@@ -58,11 +60,54 @@ export function SettingsPanel() {
         }
     }
 
+    async function handleCheckUpdate() {
+        setCheckingUpdate(true);
+        try {
+            const res = await Native.checkForUpdates();
+            if (res.error) {
+                showToast({ text: `No se pudo comprobar actualizaciones: ${res.error}`, variant: "critical" });
+            } else if (res.hasUpdate) {
+                setAvailableUpdate({
+                    latestVersion: res.latestVersion,
+                    installerUrl: res.installerUrl,
+                    releaseUrl: res.releaseUrl
+                });
+                showToast({ text: `Nueva versión disponible: v${res.latestVersion}`, variant: "success" });
+            } else {
+                setAvailableUpdate(null);
+                showToast({ text: `DiscordP2P está al día (v${res.currentVersion})`, variant: "success" });
+            }
+        } catch (err: any) {
+            showToast({ text: err?.message || "Error comprobando actualizaciones", variant: "critical" });
+        } finally {
+            setCheckingUpdate(false);
+        }
+    }
+
+    async function handleRunUpdater() {
+        if (!availableUpdate) return;
+        setCheckingUpdate(true);
+        try {
+            showToast({ text: "Descargando instalador de actualización..." });
+            const r = await Native.runUpdater(availableUpdate.installerUrl, availableUpdate.releaseUrl);
+            showToast({
+                text: r.launched
+                    ? "Instalador abierto. Completa la actualización en la ventana."
+                    : "Se abrió la página de descarga en tu navegador.",
+                variant: "success"
+            });
+        } catch (err: any) {
+            showToast({ text: err?.message || "No se pudo lanzar el actualizador", variant: "critical" });
+        } finally {
+            setCheckingUpdate(false);
+        }
+    }
+
     return (
         <Card variant="normal" defaultPadding className={Margins.bottom16}>
             <Heading>Estado de DiscordP2P</Heading>
             <Paragraph className={Margins.top8} style={{ color: "var(--text-muted)" }}>
-                100% gratuito sin tarjetas ni servidores de pago: usa Cloudflare Tunnel (oculta tu IP), Litterbox, Gofile o WebRTC P2P directo como colchón.
+                100% gratuito sin tarjetas ni servidores de pago: usa Cloudflare Tunnel (oculta tu IP y caduca al reiniciar), Litterbox, Gofile o WebRTC P2P directo.
             </Paragraph>
 
             <div className="vc-dp2p-row-actions" style={{ marginTop: 12 }}>
@@ -88,6 +133,16 @@ export function SettingsPanel() {
                 <Button size="small" variant="secondary" onClick={openActiveSharesModal}>
                     Abrir gestor de envíos ({state.shares.length})
                 </Button>
+
+                {availableUpdate ? (
+                    <Button size="small" variant="primary" onClick={handleRunUpdater} disabled={checkingUpdate}>
+                        Actualizar a v{availableUpdate.latestVersion}
+                    </Button>
+                ) : (
+                    <Button size="small" variant="secondary" onClick={handleCheckUpdate} disabled={checkingUpdate}>
+                        {checkingUpdate ? "Comprobando..." : "Buscar actualizaciones"}
+                    </Button>
+                )}
             </div>
 
             {enableRichPresence && !gameActivityEnabled && (

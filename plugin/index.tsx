@@ -2,6 +2,7 @@ import "./styles.css";
 
 import { ChatBarButton, ChatBarButtonFactory } from "@api/ChatButtons";
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { showNotice } from "@api/Notices";
 import { getCurrentChannel, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent } from "@utils/types";
 import { Channel, Guild } from "@vencord/discord-types";
@@ -34,6 +35,7 @@ import {
     extractFileDescriptor,
     formatBytes,
     formatShareMessage,
+    Native,
     SelectedFileEntry,
     usePluginState
 } from "./controller";
@@ -628,6 +630,38 @@ const attachMenuPatch: NavContextMenuPatchCallback = (children, props: { channel
     );
 };
 
+let updateCheckTimer: number | null = null;
+let lastNotifiedVersion: string | null = null;
+
+async function checkUpdatesAndNotify() {
+    try {
+        const res = await Native.checkForUpdates();
+        if (!res?.hasUpdate || !res.latestVersion || res.latestVersion === lastNotifiedVersion) return;
+        lastNotifiedVersion = res.latestVersion;
+
+        showNotice({
+            message: `¡Nueva actualización de DiscordP2P disponible (v${res.latestVersion})!`,
+            buttonText: "Actualizar ahora",
+            callback({ dismiss }) {
+                dismiss();
+                showToast({ text: `Descargando DiscordP2P v${res.latestVersion}...` });
+                void Native.runUpdater(res.installerUrl, res.releaseUrl).then(r => {
+                    showToast({
+                        text: r.launched
+                            ? "Instalador abierto. Pulsa Instalar para actualizar."
+                            : "Se abrió la página de descarga en tu navegador.",
+                        variant: "success"
+                    });
+                }).catch((err: any) => {
+                    showToast({ text: err?.message || "No se pudo abrir el actualizador", variant: "critical" });
+                });
+            }
+        });
+    } catch {
+        // silent background update check failure
+    }
+}
+
 export default definePlugin({
     name: "DiscordP2P",
     description: "Deja archivos grandes en cola en el chat con selector desplegable integrado, reproductor web multiplataforma y Cloudflare Tunnel automático.",
@@ -645,9 +679,19 @@ export default definePlugin({
         document.addEventListener("paste", onPasteCapture, { capture: true });
         document.addEventListener("change", onFileInputChangeCapture, { capture: true });
         document.addEventListener("keydown", onKeyDownCapture, { capture: true });
+
+        updateCheckTimer = window.setTimeout(() => {
+            void checkUpdatesAndNotify();
+            updateCheckTimer = window.setInterval(() => void checkUpdatesAndNotify(), 6 * 60 * 60 * 1000);
+        }, 4000);
     },
 
     stop() {
+        if (updateCheckTimer !== null) {
+            clearTimeout(updateCheckTimer);
+            clearInterval(updateCheckTimer);
+            updateCheckTimer = null;
+        }
         stopBrowserRpcSync();
         document.removeEventListener("drop", onDropCapture, { capture: true });
         document.removeEventListener("paste", onPasteCapture, { capture: true });

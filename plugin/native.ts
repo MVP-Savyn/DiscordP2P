@@ -25,6 +25,7 @@ import {
     waitForUrlReady
 } from "./nativeServer";
 import { setTmdbApiKey as setNativeTmdbApiKey } from "./nativeTmdb";
+import { checkLatestRelease, downloadAndLaunchUpdater } from "./nativeUpdater";
 import { closeUpnpP2PServer, ensureAutoUpnpReceiverUrl } from "./nativeUpnp";
 import { inferMimeType } from "./nativeUtils";
 import type { LitterboxExpiry, PickedNativeFile, ShareRecord, UploadProgress } from "./types";
@@ -66,6 +67,14 @@ export async function initNative(_: IpcMainInvokeEvent, hidePreviewNames: boolea
 
 export async function getActiveRpcState(_: IpcMainInvokeEvent) {
     return getNativeRpcState();
+}
+
+export async function checkForUpdates(_: IpcMainInvokeEvent) {
+    return checkLatestRelease();
+}
+
+export async function runUpdater(_: IpcMainInvokeEvent, installerUrl?: string, fallbackReleaseUrl?: string) {
+    return downloadAndLaunchUpdater(installerUrl, fallbackReleaseUrl);
 }
 
 export async function setTmdbApiKey(_: IpcMainInvokeEvent, key: string) {

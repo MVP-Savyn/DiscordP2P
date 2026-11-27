@@ -3,6 +3,11 @@ import { OptionType } from "@utils/types";
 
 import type { LitterboxExpiry, ShareProviderId } from "./types";
 
+export const FIXED_RPC_CLIENT_ID = "1512598323725602878";
+export const FIXED_TMDB_API_KEY = "cd8015c4e4de965057e0282c9d19610f";
+export const FIXED_WEB_URL = "https://mvp-savyn.github.io/DiscordP2P/";
+export const FIXED_HIDE_PREVIEW_NAMES = true;
+
 export const PROVIDER_META: Record<ShareProviderId, {
     label: string;
     name: string;
@@ -65,29 +70,6 @@ export const settings = definePluginSettings({
         description: "Plantilla del enlace enviado ({filename}, {size}, {provider}, {url})",
         default: "[{filename}]({url}) ({size})"
     },
-    hidePreviewNames: {
-        type: OptionType.BOOLEAN,
-        description: "Ocultar el nombre del archivo en la vista previa OpenGraph que ve Discordbot",
-        default: true
-    },
-    tunnelMode: {
-        type: OptionType.SELECT,
-        description: "Modo de Túnel Cloudflare",
-        options: [
-            { label: "Quick Tunnel (*.trycloudflare.com — sin cuenta ni dominio)", value: "quick", default: true },
-            { label: "Named Tunnel (tu dominio en Cloudflare Free)", value: "named" }
-        ]
-    },
-    namedTunnelToken: {
-        type: OptionType.STRING,
-        description: "Token del Named Tunnel (solo si usas modo Named)",
-        default: ""
-    },
-    namedTunnelHostname: {
-        type: OptionType.STRING,
-        description: "Subdominio del Named Tunnel (ej. files.tudominio.com)",
-        default: ""
-    },
     litterboxExpiry: {
         type: OptionType.SELECT,
         description: "Caducidad por defecto en Litterbox",
@@ -113,16 +95,6 @@ export const settings = definePluginSettings({
         description: "Mostrar en tu perfil de Discord (Rich Presence) lo que estás viendo en el reproductor web",
         default: true
     },
-    rpcClientId: {
-        type: OptionType.STRING,
-        description: "Discord Application ID para Rich Presence",
-        default: "1512598323725602878"
-    },
-    tmdbApiKey: {
-        type: OptionType.STRING,
-        description: "API Key de TMDb (The Movie Database) para buscar carátula y ficha de películas/series",
-        default: "cd8015c4e4de965057e0282c9d19610f"
-    },
     rpcShowTmdbButton: {
         type: OptionType.BOOLEAN,
         description: "Mostrar botón 'Ver información' (TMDb) en el Rich Presence",
@@ -130,12 +102,7 @@ export const settings = definePluginSettings({
     },
     rpcShowRepoButton: {
         type: OptionType.BOOLEAN,
-        description: "Mostrar botón hacia el repositorio público de DiscordP2P en el Rich Presence",
+        description: "Mostrar botón hacia la web de DiscordP2P en el Rich Presence",
         default: true
-    },
-    rpcRepoUrl: {
-        type: OptionType.STRING,
-        description: "URL del repositorio público del proyecto para el botón del Rich Presence",
-        default: "https://github.com/mvp-savyn/DiscordP2P"
     }
 });

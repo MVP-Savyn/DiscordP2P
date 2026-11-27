@@ -18,6 +18,7 @@ import {
     waitForUrlReady
 } from "../plugin/nativeServer";
 import { generateToken, inferMimeType } from "../plugin/nativeUtils";
+import { checkLatestRelease, downloadAndLaunchUpdater, type UpdateCheckResult } from "../plugin/nativeUpdater";
 import type { LitterboxExpiry, ShareProviderId, ShareRecord } from "../plugin/types";
 import { DASHBOARD_HTML } from "./dashboardHtml";
 import { getDiscordIpcStatus, startDiscordIpcLoop, stopDiscordIpcLoop } from "./discordIpc";
@@ -47,6 +48,7 @@ function loadConfig(): StandaloneConfig {
 }
 
 let standaloneConfig: StandaloneConfig = loadConfig();
+let latestUpdateInfo: UpdateCheckResult | null = null;
 
 function saveConfig(patch: Partial<StandaloneConfig>): StandaloneConfig {
     standaloneConfig = {
@@ -276,8 +278,15 @@ async function main() {
                     tunnel: await getTunnelState(),
                     shares: getAllShares(),
                     rpc: getDiscordIpcStatus(),
-                    config: standaloneConfig
+                    config: standaloneConfig,
+                    update: latestUpdateInfo
                 });
+                return;
+            }
+            if (parsed.pathname === "/api/update/run" && req.method === "POST") {
+                const info = latestUpdateInfo || await checkLatestRelease();
+                const r = await downloadAndLaunchUpdater(info.installerUrl, info.releaseUrl);
+                json(200, { ok: true, ...r });
                 return;
             }
             if (parsed.pathname === "/api/config" && req.method === "POST") {
@@ -348,6 +357,11 @@ async function main() {
     console.log(`  Panel de control: ${url}`);
     console.log("  Deja esta ventana abierta mientras compartes.");
     console.log("====================================================");
+
+    // Check GitHub Releases in background for updates
+    void checkLatestRelease().then(info => {
+        latestUpdateInfo = info;
+    }).catch(() => {});
 
     // Warm up Cloudflare Tunnel in background if already installed
     void getTunnelState().then(t => {

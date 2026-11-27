@@ -121,6 +121,15 @@ export const DASHBOARD_HTML = `<!doctype html>
   .status-banner.show { display: block; }
   .status-banner.err { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.4); color: #fecaca; }
 
+  .update-banner {
+    display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    padding: 13px 18px; border-radius: 14px;
+    background: linear-gradient(135deg, rgba(88, 101, 242, 0.2), rgba(0, 212, 255, 0.16));
+    border: 1px solid rgba(0, 212, 255, 0.45);
+  }
+  .update-banner.show { display: flex; }
+  .update-banner span { font-size: 0.9rem; font-weight: 700; color: #e0f2fe; }
+
   .shares-head {
     display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px;
   }
@@ -159,6 +168,11 @@ export const DASHBOARD_HTML = `<!doctype html>
         <span class="pill" id="tunnelPill">Túnel: ...</span>
         <span class="pill" id="rpcPill">Discord RPC: ...</span>
       </div>
+    </div>
+
+    <div class="update-banner" id="updateBanner">
+      <span id="updateText">Nueva versión de DiscordP2P disponible</span>
+      <button type="button" class="btn btn-primary" id="updateBtn">Actualizar ahora</button>
     </div>
 
     <div class="card">
@@ -225,6 +239,9 @@ export const DASHBOARD_HTML = `<!doctype html>
   const sharesList = document.getElementById("sharesList");
   const shareCount = document.getElementById("shareCount");
   const refreshBtn = document.getElementById("refreshBtn");
+  const updateBanner = document.getElementById("updateBanner");
+  const updateText = document.getElementById("updateText");
+  const updateBtn = document.getElementById("updateBtn");
 
   const showStatus = (msg, isErr = false) => {
     statusBanner.textContent = msg;
@@ -285,6 +302,13 @@ export const DASHBOARD_HTML = `<!doctype html>
       litterboxExpiry = data.config.litterboxExpiry;
       expiryLoaded = true;
       syncExpiryButtons();
+    }
+
+    if (data.update && data.update.hasUpdate) {
+      updateText.textContent = "🚀 Nueva versión disponible: v" + data.update.latestVersion + " (actual: v" + data.update.currentVersion + ")";
+      updateBanner.classList.add("show");
+    } else {
+      updateBanner.classList.remove("show");
     }
 
     const shares = Array.isArray(data.shares) ? data.shares : [];
@@ -425,6 +449,19 @@ export const DASHBOARD_HTML = `<!doctype html>
       await refresh();
     } finally {
       regenTunnelBtn.disabled = false;
+    }
+  };
+
+  updateBtn.onclick = async () => {
+    updateBtn.disabled = true;
+    showStatus("Descargando instalador de la nueva versión...");
+    try {
+      const r = await fetch("/api/update/run", { method: "POST" });
+      const data = await r.json();
+      if (!r.ok) showStatus(data.error || "No se pudo lanzar el actualizador", true);
+      else showStatus(data.launched ? "Instalador abierto. Sigue los pasos en la ventana." : "Página de actualización abierta en tu navegador.");
+    } finally {
+      updateBtn.disabled = false;
     }
   };
 

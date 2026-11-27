@@ -3,7 +3,7 @@ import { ActivityFlags, ActivityStatusDisplayType, ActivityType } from "@vencord
 import { ApplicationAssetUtils, FluxDispatcher } from "@webpack/common";
 
 import { Native } from "./controller";
-import { settings } from "./settings";
+import { FIXED_RPC_CLIENT_ID, FIXED_WEB_URL, settings } from "./settings";
 import type { BrowserRpcState } from "./types";
 
 const SOCKET_ID = "DiscordP2P";
@@ -14,7 +14,6 @@ const assetIdCache = new Map<string, string>();
 let pollTimer: number | null = null;
 let lastSignature = "";
 let lastSentStartMs: number | null = null;
-let lastSyncedTmdbKey: string | null = null;
 let rpcActive = false;
 
 async function resolveAssetId(appId: string, keyOrUrl: string): Promise<string | undefined> {
@@ -59,14 +58,6 @@ function buildStateLine(rpc: BrowserRpcState): string {
 }
 
 async function syncOnce() {
-    const currentTmdbKey = (settings.store.tmdbApiKey || "").trim();
-    if (lastSyncedTmdbKey !== null && currentTmdbKey !== lastSyncedTmdbKey) {
-        lastSyncedTmdbKey = currentTmdbKey;
-        void Native.setTmdbApiKey(currentTmdbKey).catch(() => {});
-    } else if (lastSyncedTmdbKey === null) {
-        lastSyncedTmdbKey = currentTmdbKey;
-    }
-
     if (!settings.store.enableRichPresence) {
         clearActivity();
         return;
@@ -84,10 +75,10 @@ async function syncOnce() {
         return;
     }
 
-    const appId = (settings.store.rpcClientId || "1512598323725602878").trim() || "1512598323725602878";
-    const repoUrl = (settings.store.rpcRepoUrl || "").trim();
+    const appId = FIXED_RPC_CLIENT_ID;
+    const repoUrl = FIXED_WEB_URL;
     const showTmdbBtn = Boolean(settings.store.rpcShowTmdbButton && rpc.tmdbUrl);
-    const showRepoBtn = Boolean(settings.store.rpcShowRepoButton && /^https?:\/\//i.test(repoUrl));
+    const showRepoBtn = Boolean(settings.store.rpcShowRepoButton);
 
     const nowMs = Date.now();
     const elapsedSec = rpc.paused

@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 const rootDir = path.resolve(import.meta.dirname, "..");
 const outDir = path.join(rootDir, "release-out");
 const vencordDir = path.join(rootDir, "Vencord");
+const vencordDist = path.join(vencordDir, "dist");
 
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -16,7 +17,7 @@ const esbuild = req("esbuild");
 const bundlePath = path.join(outDir, "discordp2p-standalone.cjs");
 const electronShimPath = path.join(rootDir, "standalone", "electronShim.ts");
 
-console.log("[1/3] Bundling standalone app with esbuild...");
+console.log("[1/4] Bundling standalone app with esbuild...");
 await esbuild.build({
     entryPoints: [path.join(rootDir, "standalone", "main.ts")],
     bundle: true,
@@ -37,7 +38,7 @@ await esbuild.build({
     ]
 });
 
-console.log("[2/3] Generating Node SEA blob...");
+console.log("[2/4] Generating Node SEA blob...");
 const blobPath = path.join(outDir, "sea-prep.blob");
 const seaConfigPath = path.join(outDir, "sea-config.json");
 fs.writeFileSync(
@@ -53,7 +54,7 @@ fs.writeFileSync(
 
 execFileSync(process.execPath, ["--experimental-sea-config", seaConfigPath], { stdio: "inherit" });
 
-console.log("[3/3] Injecting SEA blob into DiscordP2P-Standalone.exe...");
+console.log("[3/4] Injecting SEA blob into DiscordP2P-Standalone.exe...");
 const standaloneExe = path.join(outDir, "DiscordP2P-Standalone.exe");
 fs.copyFileSync(process.execPath, standaloneExe);
 
@@ -66,5 +67,40 @@ execFileSync(
     { stdio: "inherit" }
 );
 
-console.log("STANDALONE_READY");
+console.log("[4/4] Packaging DiscordP2P-Vencord-Bundle.zip...");
+const bundleStage = path.join(outDir, "vencord-bundle-stage");
+fs.rmSync(bundleStage, { recursive: true, force: true });
+fs.mkdirSync(bundleStage, { recursive: true });
+
+const distFiles = [
+    "patcher.js",
+    "preload.js",
+    "renderer.js",
+    "renderer.css",
+    "vencordDesktopMain.js",
+    "vencordDesktopPreload.js",
+    "vencordDesktopRenderer.js",
+    "vencordDesktopRenderer.css"
+];
+for (const f of distFiles) {
+    const src = path.join(vencordDist, f);
+    if (fs.existsSync(src)) {
+        fs.copyFileSync(src, path.join(bundleStage, f));
+    }
+}
+
+const zipPath = path.join(outDir, "DiscordP2P-Vencord-Bundle.zip");
+if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+execFileSync(
+    "powershell.exe",
+    [
+        "-NoProfile",
+        "-Command",
+        `Compress-Archive -Path '${bundleStage}\\*' -DestinationPath '${zipPath}' -Force`
+    ],
+    { stdio: "inherit" }
+);
+
+console.log("STANDALONE_AND_BUNDLE_READY");
 console.log("  EXE:", standaloneExe, (fs.statSync(standaloneExe).size / (1024 * 1024)).toFixed(1), "MB");
+console.log("  ZIP:", zipPath, (fs.statSync(zipPath).size / 1024).toFixed(0), "KB");

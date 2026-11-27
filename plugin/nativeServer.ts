@@ -1162,8 +1162,9 @@ function refreshCloudflareShareUrls() {
 
 function saveSharesMeta() {
     try {
+        // Never persist ephemeral Cloudflare Quick Tunnel shares across restarts so old links die automatically
         const persistable = Array.from(sharesById.values())
-            .filter(s => Boolean(s.filePath) && s.status !== "revoked")
+            .filter(s => Boolean(s.filePath) && s.status !== "revoked" && s.provider !== "cloudflare")
             .map(s => ({ ...s, activeDownloaders: 0 }));
         fs.writeFileSync(SHARES_META_FILE(), JSON.stringify(persistable, null, 2), "utf8");
     } catch {
@@ -1177,6 +1178,7 @@ export function loadPersistedShares(): ShareRecord[] {
         if (!fs.existsSync(file)) return [];
         const raw = JSON.parse(fs.readFileSync(file, "utf8")) as ShareRecord[];
         for (const item of raw) {
+            if (item.provider === "cloudflare") continue;
             if (item.filePath && fs.existsSync(item.filePath)) {
                 item.activeDownloaders = 0;
                 sharesById.set(item.id, item);

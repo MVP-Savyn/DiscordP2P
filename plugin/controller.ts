@@ -3,7 +3,7 @@ import { PluginNative } from "@utils/types";
 import { showToast, useEffect, useState } from "@webpack/common";
 
 import { RendererFileBridge } from "./bridge";
-import { PROVIDER_META, settings } from "./settings";
+import { FIXED_HIDE_PREVIEW_NAMES, FIXED_TMDB_API_KEY, PROVIDER_META, settings } from "./settings";
 import type {
     PickedNativeFile,
     ShareProviderId,
@@ -70,7 +70,7 @@ class DiscordP2PController {
 
     async init() {
         migrateLegacyDefaultSettings();
-        const res = await Native.initNative(settings.store.hidePreviewNames, settings.store.tmdbApiKey);
+        const res = await Native.initNative(FIXED_HIDE_PREVIEW_NAMES, FIXED_TMDB_API_KEY);
         this.bridge.configure({
             pollBridgeRead: () => Native.pollBridgeRead(),
             submitBridgeChunk: (reqId, data) => Native.submitBridgeChunk(reqId, data),
@@ -181,12 +181,7 @@ class DiscordP2PController {
     }
 
     async ensureTunnelStarted(): Promise<TunnelState> {
-        const mode = settings.store.tunnelMode === "named" ? "named" : "quick";
-        const tunnel = await Native.startCloudflareTunnel(
-            mode,
-            settings.store.namedTunnelToken,
-            settings.store.namedTunnelHostname
-        );
+        const tunnel = await Native.startCloudflareTunnel("quick");
         this.setState({ tunnel });
         if (!tunnel.running || !tunnel.publicUrl) {
             throw new Error(tunnel.lastError || "No se pudo iniciar el túnel de Cloudflare.");
@@ -570,14 +565,6 @@ function migrateLegacyDefaultSettings() {
     ]);
     if (LEGACY_TEMPLATES.has(settings.store.messageTemplate)) {
         settings.store.messageTemplate = "[{filename}]({url}) ({size})";
-    }
-    try {
-        if (!localStorage.getItem("vc-dp2p-privacy-default-v1")) {
-            settings.store.hidePreviewNames = true;
-            localStorage.setItem("vc-dp2p-privacy-default-v1", "1");
-        }
-    } catch {
-        // ignore storage access issues
     }
 }
 

@@ -6,7 +6,7 @@ import { getActiveRpcState } from "../plugin/nativeRpcBridge";
 import type { BrowserRpcState } from "../plugin/types";
 
 const DEFAULT_CLIENT_ID = "1512598323725602878";
-const DEFAULT_REPO_URL = "https://github.com/MVP-Savyn/DiscordP2P";
+const DEFAULT_WEB_URL = "https://mvp-savyn.github.io/DiscordP2P/";
 
 const OP_HANDSHAKE = 0;
 const OP_FRAME = 1;
@@ -192,7 +192,7 @@ async function syncOnce() {
     if (rpc.tmdbUrl) {
         buttons.push({ label: "Ver información", url: rpc.tmdbUrl });
     }
-    buttons.push({ label: "DiscordP2P", url: DEFAULT_REPO_URL });
+    buttons.push({ label: "DiscordP2P", url: DEFAULT_WEB_URL });
 
     const activity: Record<string, any> = {
         type: 3, // WATCHING
