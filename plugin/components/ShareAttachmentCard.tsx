@@ -1,11 +1,9 @@
 import { Button } from "@components/Button";
 import { copyWithToast } from "@utils/discord";
 import { Message } from "@vencord/discord-types";
-import { showToast, useEffect, useRef, useState } from "@webpack/common";
+import { useEffect, useRef, useState } from "@webpack/common";
 
-import { PROVIDER_META } from "../settings";
 import type { ParsedShareCard, ShareProviderId } from "../types";
-import { downloadWebRtcInDiscord } from "../webrtc";
 
 const TEMPLATE_LINE_RE = /📦\s*\*\*(.+?)\*\*\s*\(([^)]+)\)\s*—\s*\[Descargar por ([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)(?:\s*\(([^)]+)\))?/g;
@@ -159,7 +157,6 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
     const [videoReady, setVideoReady] = useState(false);
     const [retryAttempt, setRetryAttempt] = useState(0);
     const [subTracks, setSubTracks] = useState<RemoteSubtitleTrack[]>([]);
-    const [rxProgress, setRxProgress] = useState<number | null>(null);
 
     useEffect(() => {
         setPlaying(false);
@@ -316,57 +313,8 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
         );
     }
 
-    async function handleDownloadClick() {
-        if (card.provider === "webrtc") {
-            if (rxProgress !== null) return;
-            setRxProgress(0);
-            try {
-                await downloadWebRtcInDiscord(card.url, pct => setRxProgress(pct));
-                showToast({ text: `${card.filename} descargado`, variant: "success" });
-            } catch (err: any) {
-                showToast({ text: err?.message || "No se pudo descargar por WebRTC", variant: "critical" });
-            } finally {
-                setRxProgress(null);
-            }
-            return;
-        }
-        window.open(card.url, "_blank", "noopener,noreferrer");
-    }
-
-    return (
-        <div className="vc-dp2p-card">
-            <div className="vc-dp2p-card-left">
-                <div className="vc-dp2p-card-icon" aria-hidden="true">
-                    <CustomP2PIcon />
-                </div>
-                <div className="vc-dp2p-file-info">
-                    <span className="vc-dp2p-file-name" title={card.filename}>{card.filename}</span>
-                    <span className="vc-dp2p-file-meta">
-                        {PROVIDER_META[card.provider]?.name ?? card.provider}
-                        {card.sizeText ? ` • ${card.sizeText}` : ""}
-                        {videoFailed ? " • Vídeo no disponible (túnel cerrado u offline)" : ""}
-                    </span>
-                </div>
-            </div>
-            <div className="vc-dp2p-card-btns">
-                <Button
-                    size="small"
-                    variant="secondary"
-                    onClick={() => copyWithToast(card.url, "Enlace copiado")}
-                >
-                    Copiar
-                </Button>
-                <Button
-                    size="small"
-                    variant="primary"
-                    disabled={rxProgress !== null}
-                    onClick={() => void handleDownloadClick()}
-                >
-                    {rxProgress !== null ? `${rxProgress}%` : "Descargar"}
-                </Button>
-            </div>
-        </div>
-    );
+    // Only render the inline video player; do not render custom attachment cards in chat
+    return null;
 }
 
 export function ShareAttachmentCard({ message }: { message: Message; }) {

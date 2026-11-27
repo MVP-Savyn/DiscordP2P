@@ -420,17 +420,28 @@ code {
   z-index: 2;
 }
 .cascade-sub-2 {
-  width: 78%;
-  padding: 6px 12px;
+  width: 86%;
+  padding: 6px 14px;
   border-radius: 0 0 10px 10px;
   top: 10px;
   z-index: 1;
   justify-content: center;
   font-size: 0.72rem;
+  text-decoration: none;
+  color: var(--text-muted);
 }
 .cascade-cta:hover .cascade-sub { opacity: 1; }
 .cascade-cta:hover .cascade-sub-1 { top: calc(100% - 6px); border-color: var(--accent); color: #fff; }
-.cascade-cta:hover .cascade-sub-2 { top: calc(100% + 26px); }
+.cascade-cta:hover .cascade-sub-2 {
+  top: calc(100% + 26px);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.cascade-sub-2:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(13, 17, 23, 0.98);
+}
 .tag-mini {
   padding: 2px 7px;
   border-radius: 999px;

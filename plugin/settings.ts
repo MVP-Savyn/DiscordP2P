@@ -6,7 +6,6 @@ import type { LitterboxExpiry, ShareProviderId } from "./types";
 export const FIXED_RPC_CLIENT_ID = "1512598323725602878";
 export const FIXED_TMDB_API_KEY = "cd8015c4e4de965057e0282c9d19610f";
 export const FIXED_WEB_URL = "https://mvp-savyn.github.io/DiscordP2P/";
-export const FIXED_HIDE_PREVIEW_NAMES = true;
 
 export const PROVIDER_META: Record<ShareProviderId, {
     label: string;
@@ -69,6 +68,18 @@ export const settings = definePluginSettings({
         type: OptionType.STRING,
         description: "Plantilla del enlace enviado ({filename}, {size}, {provider}, {url})",
         default: "[{filename}]({url}) ({size})"
+    },
+    hidePreviewNames: {
+        type: OptionType.BOOLEAN,
+        description: "Ocultar el nombre del archivo en la vista previa OpenGraph que ve Discordbot",
+        default: true,
+        onChange(val: boolean) {
+            try {
+                void (VencordNative?.pluginHelpers as any)?.DiscordP2P?.setPrivacyPreview?.(Boolean(val));
+            } catch {
+                // ignore if native helper not ready
+            }
+        }
     },
     litterboxExpiry: {
         type: OptionType.SELECT,

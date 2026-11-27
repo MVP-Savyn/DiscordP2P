@@ -3,7 +3,7 @@ import { PluginNative } from "@utils/types";
 import { showToast, useEffect, useState } from "@webpack/common";
 
 import { RendererFileBridge } from "./bridge";
-import { FIXED_HIDE_PREVIEW_NAMES, FIXED_TMDB_API_KEY, PROVIDER_META, settings } from "./settings";
+import { FIXED_TMDB_API_KEY, PROVIDER_META, settings } from "./settings";
 import type {
     PickedNativeFile,
     ShareProviderId,
@@ -70,7 +70,7 @@ class DiscordP2PController {
 
     async init() {
         migrateLegacyDefaultSettings();
-        const res = await Native.initNative(FIXED_HIDE_PREVIEW_NAMES, FIXED_TMDB_API_KEY);
+        const res = await Native.initNative(settings.store.hidePreviewNames, FIXED_TMDB_API_KEY);
         this.bridge.configure({
             pollBridgeRead: () => Native.pollBridgeRead(),
             submitBridgeChunk: (reqId, data) => Native.submitBridgeChunk(reqId, data),
