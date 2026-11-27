@@ -67,6 +67,22 @@ export const DASHBOARD_HTML = `<!doctype html>
   .m-btn:hover { color: #fff; border-color: rgba(255,255,255,0.25); }
   .m-btn.active { color: var(--cyan); border-color: var(--cyan); background: rgba(0,212,255,0.1); }
 
+  .expiry-bar {
+    display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    margin-bottom: 14px; padding: 10px 14px; border-radius: 12px;
+    background: var(--card-in); border: 1px solid rgba(0, 212, 255, 0.22);
+  }
+  .expiry-bar.show { display: flex; }
+  .expiry-label { font-size: 0.84rem; font-weight: 700; color: var(--muted); }
+  .expiry-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .e-btn {
+    padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: rgba(255,255,255,0.04); color: var(--muted); font-family: inherit;
+    font-size: 0.8rem; font-weight: 700; cursor: pointer; transition: all 0.16s ease;
+  }
+  .e-btn:hover { color: #fff; border-color: rgba(255,255,255,0.25); }
+  .e-btn.active { color: var(--cyan); border-color: var(--cyan); background: rgba(0,212,255,0.14); }
+
   .dropzone {
     border: 2px dashed rgba(0, 212, 255, 0.35);
     border-radius: 16px;
@@ -158,6 +174,16 @@ export const DASHBOARD_HTML = `<!doctype html>
         </div>
       </div>
 
+      <div class="expiry-bar" id="expiryBar">
+        <span class="expiry-label">⏱️ Caducidad en Litterbox (se borra automáticamente):</span>
+        <div class="expiry-pills" id="expiryPills">
+          <button type="button" class="e-btn" data-expiry="1h">1 hora</button>
+          <button type="button" class="e-btn" data-expiry="12h">12 horas</button>
+          <button type="button" class="e-btn active" data-expiry="24h">24 horas</button>
+          <button type="button" class="e-btn" data-expiry="72h">72 horas</button>
+        </div>
+      </div>
+
       <div class="dropzone" id="dropzone">
         <h2>Elegir películas, vídeos o archivos grandes</h2>
         <p>El enlace se verifica antes de copiarse automáticamente al portapapeles para que cargue al instante en Discord.</p>
@@ -185,11 +211,14 @@ export const DASHBOARD_HTML = `<!doctype html>
 <script>
 (() => {
   let method = "cloudflare";
+  let litterboxExpiry = "24h";
+  let expiryLoaded = false;
   const cfPill = document.getElementById("cfPill");
   const tunnelPill = document.getElementById("tunnelPill");
   const rpcPill = document.getElementById("rpcPill");
   const installCfBtn = document.getElementById("installCfBtn");
   const regenTunnelBtn = document.getElementById("regenTunnelBtn");
+  const expiryBar = document.getElementById("expiryBar");
   const pickBtn = document.getElementById("pickBtn");
   const dropzone = document.getElementById("dropzone");
   const statusBanner = document.getElementById("statusBanner");
@@ -210,10 +239,30 @@ export const DASHBOARD_HTML = `<!doctype html>
     return v.toFixed(i === 0 ? 0 : 2) + " " + u[i];
   };
 
+  const syncExpiryButtons = () => {
+    document.querySelectorAll(".e-btn").forEach(b => b.classList.toggle("active", b.dataset.expiry === litterboxExpiry));
+  };
+
   document.querySelectorAll(".m-btn").forEach(btn => {
     btn.onclick = () => {
       method = btn.dataset.method;
       document.querySelectorAll(".m-btn").forEach(b => b.classList.toggle("active", b === btn));
+      expiryBar.classList.toggle("show", method === "litterbox");
+    };
+  });
+
+  document.querySelectorAll(".e-btn").forEach(btn => {
+    btn.onclick = async () => {
+      litterboxExpiry = btn.dataset.expiry;
+      expiryLoaded = true;
+      syncExpiryButtons();
+      try {
+        await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ litterboxExpiry })
+        });
+      } catch {}
     };
   });
 
@@ -231,6 +280,12 @@ export const DASHBOARD_HTML = `<!doctype html>
       ? ("RPC: " + rpc.activityTitle)
       : (rpc.connected ? "Discord RPC: Conectado" : "Discord RPC: Esperando Discord");
     rpcPill.className = "pill " + (rpc.connected ? "ok" : "warn");
+
+    if (!expiryLoaded && data.config && data.config.litterboxExpiry) {
+      litterboxExpiry = data.config.litterboxExpiry;
+      expiryLoaded = true;
+      syncExpiryButtons();
+    }
 
     const shares = Array.isArray(data.shares) ? data.shares : [];
     shareCount.textContent = String(shares.length);
@@ -252,8 +307,9 @@ export const DASHBOARD_HTML = `<!doctype html>
         <div class="share-actions"></div>
       \`;
       row.querySelector(".share-name").textContent = s.filename;
+      const expText = s.expiresAt ? (" • Expira: " + new Date(s.expiresAt).toLocaleString()) : "";
       row.querySelector(".share-meta").textContent =
-        fmtBytes(s.size) + " • " + s.provider + " • Servido: " + fmtBytes(s.bytesServed || 0) + (s.status === "paused" ? " • PAUSADO" : "");
+        fmtBytes(s.size) + " • " + s.provider + " • Servido: " + fmtBytes(s.bytesServed || 0) + expText + (s.status === "paused" ? " • PAUSADO" : "");
       row.querySelector(".share-url").textContent = s.url;
 
       const actions = row.querySelector(".share-actions");
@@ -320,7 +376,7 @@ export const DASHBOARD_HTML = `<!doctype html>
       const r = await fetch("/api/pick-and-share", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: method })
+        body: JSON.stringify({ provider: method, expiry: litterboxExpiry })
       });
       const data = await r.json();
       if (!r.ok) {

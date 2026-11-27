@@ -18,12 +18,47 @@ import {
     waitForUrlReady
 } from "../plugin/nativeServer";
 import { generateToken, inferMimeType } from "../plugin/nativeUtils";
-import type { ShareProviderId, ShareRecord } from "../plugin/types";
+import type { LitterboxExpiry, ShareProviderId, ShareRecord } from "../plugin/types";
 import { DASHBOARD_HTML } from "./dashboardHtml";
 import { getDiscordIpcStatus, startDiscordIpcLoop, stopDiscordIpcLoop } from "./discordIpc";
-import { runBeforeQuitHandlers } from "./electronShim";
+import { app, runBeforeQuitHandlers } from "./electronShim";
 
 const UI_PORT = 17842;
+
+interface StandaloneConfig {
+    litterboxExpiry: LitterboxExpiry;
+}
+
+function normalizeExpiry(val: unknown, fallback: LitterboxExpiry = "24h"): LitterboxExpiry {
+    return val === "1h" || val === "12h" || val === "24h" || val === "72h" ? val : fallback;
+}
+
+function getConfigPath(): string {
+    return path.join(app.getPath("userData"), "config.json");
+}
+
+function loadConfig(): StandaloneConfig {
+    try {
+        const raw = JSON.parse(fs.readFileSync(getConfigPath(), "utf8"));
+        return { litterboxExpiry: normalizeExpiry(raw?.litterboxExpiry, "24h") };
+    } catch {
+        return { litterboxExpiry: "24h" };
+    }
+}
+
+let standaloneConfig: StandaloneConfig = loadConfig();
+
+function saveConfig(patch: Partial<StandaloneConfig>): StandaloneConfig {
+    standaloneConfig = {
+        litterboxExpiry: normalizeExpiry(patch.litterboxExpiry, standaloneConfig.litterboxExpiry)
+    };
+    try {
+        fs.writeFileSync(getConfigPath(), JSON.stringify(standaloneConfig, null, 2), "utf8");
+    } catch {
+        // ignore write errors
+    }
+    return standaloneConfig;
+}
 
 function openBrowser(url: string) {
     if (process.platform === "win32") {
@@ -90,11 +125,16 @@ function readJsonBody(req: http.IncomingMessage): Promise<Record<string, any>> {
     });
 }
 
-async function shareDiskPaths(filePaths: string[], provider: ShareProviderId): Promise<ShareRecord[]> {
+async function shareDiskPaths(
+    filePaths: string[],
+    provider: ShareProviderId,
+    litterboxExpiry?: LitterboxExpiry
+): Promise<ShareRecord[]> {
     const valid = filePaths.filter(fp => {
         try { return fs.statSync(fp).isFile(); } catch { return false; }
     });
     if (!valid.length) return [];
+    const expiry = normalizeExpiry(litterboxExpiry, standaloneConfig.litterboxExpiry);
 
     let tunnelPublicUrl: string | null = null;
     if (provider === "cloudflare") {
@@ -136,7 +176,7 @@ async function shareDiskPaths(filePaths: string[], provider: ShareProviderId): P
             records.push(rec);
         } else if (provider === "litterbox") {
             const res = await uploadToLitterbox(
-                { taskId: generateToken(8), filename, size: stat.size, mimeType, filePath: fp, expiry: "24h" },
+                { taskId: generateToken(8), filename, size: stat.size, mimeType, filePath: fp, expiry },
                 () => {}
             );
             records.push(registerShare({
@@ -235,8 +275,15 @@ async function main() {
                 json(200, {
                     tunnel: await getTunnelState(),
                     shares: getAllShares(),
-                    rpc: getDiscordIpcStatus()
+                    rpc: getDiscordIpcStatus(),
+                    config: standaloneConfig
                 });
+                return;
+            }
+            if (parsed.pathname === "/api/config" && req.method === "POST") {
+                const body = await readJsonBody(req);
+                const updated = saveConfig({ litterboxExpiry: body.litterboxExpiry });
+                json(200, { ok: true, config: updated });
                 return;
             }
             if (parsed.pathname === "/api/copy" && req.method === "POST") {
@@ -266,19 +313,21 @@ async function main() {
                 const body = await readJsonBody(req);
                 const paths = Array.isArray(body.paths) ? body.paths.map(String) : [];
                 const provider: ShareProviderId = body.provider === "litterbox" || body.provider === "gofile" ? body.provider : "cloudflare";
-                const records = await shareDiskPaths(paths, provider);
+                const expiry = normalizeExpiry(body.expiry, standaloneConfig.litterboxExpiry);
+                const records = await shareDiskPaths(paths, provider, expiry);
                 json(200, { ok: true, records });
                 return;
             }
             if (parsed.pathname === "/api/pick-and-share" && req.method === "POST") {
                 const body = await readJsonBody(req);
                 const provider: ShareProviderId = body.provider === "litterbox" || body.provider === "gofile" ? body.provider : "cloudflare";
+                const expiry = normalizeExpiry(body.expiry, standaloneConfig.litterboxExpiry);
                 const files = await pickFilesNativeWindows();
                 if (!files.length) {
                     json(200, { ok: true, canceled: true, records: [] });
                     return;
                 }
-                const records = await shareDiskPaths(files, provider);
+                const records = await shareDiskPaths(files, provider, expiry);
                 json(200, { ok: true, records });
                 return;
             }
