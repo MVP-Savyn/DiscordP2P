@@ -1,8 +1,22 @@
-# DiscordP2P — Plugin para Vencord
+# DiscordP2P — App Independiente (sin Vencord) y Plugin de Vencord
 
-Mod para **Vencord** 100% gratuito (`0 €`, sin cuentas ni servidores de pago) que rompe el límite de subida de Discord, integra un **reproductor web minimalista estilo mpv** sin pérdida de calidad, **Watch Together!** con pistas independientes por persona, **estadísticas de red en vivo** y **Rich Presence con carátulas TMDb**.
+Comparte archivos sin límite de tamaño en **Discord** 100% gratis (`0 €`, sin cuentas ni servidores de pago) con **reproductor web minimalista estilo mpv** sin pérdida de calidad, **Watch Together!** con pistas independientes por persona, **estadísticas de red en vivo** y **Rich Presence con carátulas TMDb**.
 
-🌐 **Web interactiva:** https://mvp-savyn.github.io/DiscordP2P/
+Funciona de **dos formas** (tú eliges):
+1. **Sin Vencord (App Independiente de Windows):** cero modificaciones a Discord. Panel web local + clic derecho en cualquier archivo (`Compartir con DiscordP2P`) + copia automática del enlace al portapapeles + Rich Presence oficial mediante Discord IPC.
+2. **Como Plugin de Vencord:** integrado directamente en la caja de chat de Discord (arrastrar archivos grandes y botón en la barra de mensajes).
+
+🌐 **Web interactiva:** https://mvp-savyn.github.io/DiscordP2P/  
+⬇️ **Releases / Descargas:** https://github.com/MVP-Savyn/DiscordP2P/releases/latest
+
+---
+
+## Descarga rápida (Windows — Sin Node ni Git)
+
+- **[DiscordP2P-Installer.exe](https://github.com/MVP-Savyn/DiscordP2P/releases/latest/download/DiscordP2P-Installer.exe)** *(Recomendado)*  
+  Instalador gráfico 1-clic que permite instalar la **App Independiente (sin Vencord)** con menú de clic derecho en Windows y/o inyectar el **Plugin de Vencord precompilado** en ~3 segundos (incluye botón de desinstalación limpia).
+- **[DiscordP2P-Standalone.exe](https://github.com/MVP-Savyn/DiscordP2P/releases/latest/download/DiscordP2P-Standalone.exe)**  
+  Versión portátil de un solo archivo: ejecútalo sin instalar nada y sin tocar Discord.
 
 ---
 
@@ -26,6 +40,8 @@ Mod para **Vencord** 100% gratuito (`0 €`, sin cuentas ni servidores de pago) 
 ## Estructura del repositorio
 
 - `plugin/` — Código fuente del userplugin de Vencord (`discordP2P`).
+- `standalone/` — App independiente de Windows (sin Vencord) con panel web local y cliente oficial Discord IPC.
+- `installer/` — Instalador gráfico nativo de Windows (`DiscordP2PInstaller.cs`).
 - `docs/` — Página web interactiva (GitHub Pages).
 - `receiver/` — Receptor estático opcional para el modo WebRTC P2P directo.
 

@@ -1,5 +1,6 @@
-# Local Vencord checkout (kept out of this plugin repo)
+# Local Vencord checkout & release artifacts (kept out of git source)
 Vencord/
+release-out/
 
 # Dependencies & build artifacts
 node_modules/
