@@ -1101,3 +1101,72 @@
     font-size: 11px;
     color: #94a3b8;
 }
+
+/* Suppress native Discord "Subir a @..." modal and replace with subtle visual drop zone */
+[class*="uploadDropModal_"] {
+    display: none !important;
+}
+
+[class*="uploadArea_"] {
+    background: transparent !important;
+    backdrop-filter: none !important;
+}
+
+body.vc-dp2p-dragging-file [class*="channelTextArea_"] {
+    box-shadow: 0 0 0 2px rgba(88, 101, 242, 0.9), 0 0 26px rgba(88, 101, 242, 0.28) !important;
+    border-radius: 8px;
+    transition: box-shadow 140ms ease;
+}
+
+@keyframes vc-dp2p-frame-in {
+    from {
+        opacity: 0;
+        transform: scale(0.992);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+@keyframes vc-dp2p-drop-bob {
+    0%, 100% {
+        transform: translateX(-50%) translateY(0);
+    }
+    50% {
+        transform: translateX(-50%) translateY(-6px);
+    }
+}
+
+.vc-dp2p-drop-frame {
+    position: fixed;
+    pointer-events: none;
+    z-index: 1150;
+    border: 2px dashed rgba(121, 131, 245, 0.78);
+    border-radius: 14px;
+    background: radial-gradient(
+        circle at 50% 85%,
+        rgba(88, 101, 242, 0.14),
+        rgba(88, 101, 242, 0.03) 65%,
+        transparent 100%
+    );
+    box-sizing: border-box;
+    animation: vc-dp2p-frame-in 140ms ease-out;
+}
+
+.vc-dp2p-drop-emblem {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 58px;
+    height: 58px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(17, 19, 28, 0.88);
+    border: 1.5px solid rgba(121, 131, 245, 0.85);
+    color: #c7d2fe;
+    box-shadow: 0 8px 28px rgba(88, 101, 242, 0.38);
+    animation: vc-dp2p-drop-bob 1.15s ease-in-out infinite;
+}

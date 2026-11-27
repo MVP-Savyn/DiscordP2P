@@ -138,6 +138,26 @@ function TrashIcon() {
 let sendInFlight = false;
 const statusListeners = new Set<(status: string | null) => void>();
 let currentSendStatus: string | null = null;
+let draggingFile = false;
+const dragListeners = new Set<() => void>();
+
+function setDraggingFile(active: boolean) {
+    if (draggingFile === active) return;
+    draggingFile = active;
+    document.body?.classList.toggle("vc-dp2p-dragging-file", active);
+    for (const fn of dragListeners) fn();
+}
+
+function useDraggingFile(): boolean {
+    const [active, setActive] = useState(draggingFile);
+    useEffect(() => {
+        setActive(draggingFile);
+        const fn = () => setActive(draggingFile);
+        dragListeners.add(fn);
+        return () => { dragListeners.delete(fn); };
+    }, []);
+    return active;
+}
 
 interface DraftSecurityState {
     pin: string;
@@ -429,15 +449,81 @@ function triggerSend(channelId: string, anchorRef?: React.RefObject<HTMLSpanElem
     void sendPendingDirect(channelId, true);
 }
 
+function hasFilesTransfer(dt: DataTransfer | null | undefined): boolean {
+    if (!dt?.types) return false;
+    for (let i = 0; i < dt.types.length; i++) {
+        if (dt.types[i] === "Files") return true;
+    }
+    return false;
+}
+
+function getInterceptableDropChannel(e: DragEvent): Channel | null {
+    if (!hasFilesTransfer(e.dataTransfer)) return null;
+    if (document.querySelector('[class*="standardSidebarView_"]')) return null;
+
+    const targetEl = e.target instanceof Element ? e.target : null;
+    const modal = targetEl?.closest('[role="dialog"], [class*="modal_"]');
+    if (modal && !modal.closest('[class*="uploadArea_"], [class*="uploadDropModal_"]')) {
+        return null;
+    }
+
+    const channel = getCurrentChannel();
+    if (!channel) return null;
+    if (channel.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return null;
+    return channel;
+}
+
+const onDragEnterCapture = (e: DragEvent) => {
+    if (!getInterceptableDropChannel(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setDraggingFile(true);
+};
+
+const onDragOverCapture = (e: DragEvent) => {
+    if (!getInterceptableDropChannel(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setDraggingFile(true);
+};
+
+const onDragLeaveCapture = (e: DragEvent) => {
+    if (!draggingFile) return;
+    if (
+        e.relatedTarget === null ||
+        e.clientX <= 0 ||
+        e.clientY <= 0 ||
+        e.clientX >= window.innerWidth ||
+        e.clientY >= window.innerHeight
+    ) {
+        setDraggingFile(false);
+    }
+};
+
+const onDragReset = () => {
+    setDraggingFile(false);
+};
+
+const onVisibilityReset = () => {
+    if (document.hidden) setDraggingFile(false);
+};
+
 const onDropCapture = (e: DragEvent) => {
+    setDraggingFile(false);
     const dt = e.dataTransfer;
     if (!dt) return;
 
-    const channel = getCurrentChannel();
-    if (channel && settings.store.autoInterceptOversized && dt.items?.length) {
-        const capturedDirs: Array<{ entry: any; nativePath?: string; }> = [];
-        const regularFiles: File[] = [];
+    const channel = getInterceptableDropChannel(e);
+    if (!channel) return;
 
+    const capturedDirs: Array<{ entry: any; nativePath?: string; }> = [];
+    const regularFiles: File[] = [];
+
+    if (dt.items?.length) {
         for (let i = 0; i < dt.items.length; i++) {
             const item = dt.items[i];
             if (item.kind !== "file") continue;
@@ -450,51 +536,73 @@ const onDropCapture = (e: DragEvent) => {
                 regularFiles.push(rawFile);
             }
         }
-
-        if (capturedDirs.length > 0) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-
-            void (async () => {
-                const queued: SelectedFileEntry[] = [];
-                for (const d of capturedDirs) {
-                    if (d.nativePath) {
-                        const inspected = await controller.inspectFolder(d.nativePath).catch(() => null);
-                        if (inspected) {
-                            queued.push(inspected);
-                            continue;
-                        }
-                    }
-                    const webDir = await collectDroppedDirectoryEntry(d.entry).catch(() => null);
-                    if (webDir) queued.push(webDir);
-                }
-
-                const limit = getMaxDiscordFileSizeBytes(channel);
-                const normalFiles: File[] = [];
-                for (const f of regularFiles) {
-                    if (f.size > limit) queued.push({ kind: "web", file: f });
-                    else normalFiles.push(f);
-                }
-
-                if (normalFiles.length > 0) {
-                    UploadHandler.promptToUpload(normalFiles, channel, DraftType.ChannelMessage);
-                }
-                if (queued.length > 0) {
-                    controller.addPendingFiles(channel.id, queued);
-                } else if (capturedDirs.length > 0) {
-                    showToast({ text: "La carpeta está vacía", variant: "critical" });
-                }
-            })();
-            return;
+    } else if (dt.files?.length) {
+        for (let i = 0; i < dt.files.length; i++) {
+            regularFiles.push(dt.files[i]);
         }
     }
 
-    const files = dt.files;
-    if (!files?.length) return;
-    handleCapturedFiles(files, () => {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-    });
+    if (capturedDirs.length === 0 && regularFiles.length === 0) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+
+    if (capturedDirs.length > 0 && settings.store.autoInterceptOversized) {
+        void (async () => {
+            const queued: SelectedFileEntry[] = [];
+            for (const d of capturedDirs) {
+                if (d.nativePath) {
+                    const inspected = await controller.inspectFolder(d.nativePath).catch(() => null);
+                    if (inspected) {
+                        queued.push(inspected);
+                        continue;
+                    }
+                }
+                const webDir = await collectDroppedDirectoryEntry(d.entry).catch(() => null);
+                if (webDir) queued.push(webDir);
+            }
+
+            const limit = getMaxDiscordFileSizeBytes(channel);
+            const normalFiles: File[] = [];
+            for (const f of regularFiles) {
+                if (f.size > limit) queued.push({ kind: "web", file: f });
+                else normalFiles.push(f);
+            }
+
+            if (normalFiles.length > 0) {
+                UploadHandler.promptToUpload(normalFiles, channel, DraftType.ChannelMessage);
+            }
+            if (queued.length > 0) {
+                controller.addPendingFiles(channel.id, queued);
+            } else if (capturedDirs.length > 0) {
+                showToast({ text: "La carpeta está vacía", variant: "critical" });
+            }
+        })();
+        return;
+    }
+
+    if (!settings.store.autoInterceptOversized) {
+        if (regularFiles.length > 0) {
+            UploadHandler.promptToUpload(regularFiles, channel, DraftType.ChannelMessage);
+        }
+        return;
+    }
+
+    const limit = getMaxDiscordFileSizeBytes(channel);
+    const oversized: File[] = [];
+    const normal: File[] = [];
+    for (const f of regularFiles) {
+        if (f.size > limit) oversized.push(f);
+        else normal.push(f);
+    }
+
+    if (normal.length > 0) {
+        UploadHandler.promptToUpload(normal, channel, DraftType.ChannelMessage);
+    }
+    if (oversized.length > 0) {
+        controller.addPendingFiles(channel.id, oversized.map(file => ({ kind: "web", file })));
+    }
 };
 
 const onPasteCapture = (e: ClipboardEvent) => {
@@ -960,6 +1068,64 @@ function openChatBarMenu(e: React.MouseEvent, channelId: string) {
     ));
 }
 
+function FileDropIndicator({ anchorRef }: { anchorRef: React.RefObject<HTMLSpanElement | null>; }) {
+    const dragging = useDraggingFile();
+    const [rect, setRect] = useState<{ left: number; top: number; width: number; height: number; emblemBottom: number; } | null>(null);
+
+    useLayoutEffect(() => {
+        if (!dragging) {
+            setRect(null);
+            return;
+        }
+
+        const update = () => {
+            const chatEl = (anchorRef.current?.closest('[class*="chatContent_"]')
+                || anchorRef.current?.closest('[class*="chat_"]')) as HTMLElement | null;
+            const textAreaEl = anchorRef.current?.closest('[class*="channelTextArea_"]') as HTMLElement | null;
+            if (!chatEl) return;
+            const cr = chatEl.getBoundingClientRect();
+            const inset = 10;
+            const frameBottom = cr.bottom - inset;
+            const tr = textAreaEl?.getBoundingClientRect();
+            const emblemBottom = tr ? Math.max(24, frameBottom - tr.top + 16) : 88;
+            setRect({
+                left: cr.left + inset,
+                top: cr.top + inset,
+                width: Math.max(120, cr.width - inset * 2),
+                height: Math.max(120, cr.height - inset * 2),
+                emblemBottom
+            });
+        };
+
+        update();
+        window.addEventListener("resize", update);
+        return () => window.removeEventListener("resize", update);
+    }, [dragging]);
+
+    if (!dragging || !rect) return null;
+
+    return ReactDOM.createPortal(
+        <div
+            className="vc-dp2p-drop-frame"
+            style={{
+                left: `${rect.left}px`,
+                top: `${rect.top}px`,
+                width: `${rect.width}px`,
+                height: `${rect.height}px`
+            }}
+            aria-hidden="true"
+        >
+            <div className="vc-dp2p-drop-emblem" style={{ bottom: `${rect.emblemBottom}px` }}>
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 16V4m0 0-4.5 4.5M12 4l4.5 4.5" />
+                    <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+                </svg>
+            </div>
+        </div>,
+        document.body
+    );
+}
+
 const ChatBarDropdownButton: ChatBarButtonFactory = ({ channel, isAnyChat }) => {
     const state = usePluginState();
     const anchorRef = useRef<HTMLSpanElement | null>(null);
@@ -974,6 +1140,7 @@ const ChatBarDropdownButton: ChatBarButtonFactory = ({ channel, isAnyChat }) => 
     return (
         <>
             <span ref={anchorRef} className="vc-dp2p-chatbar-anchor" />
+            <FileDropIndicator anchorRef={anchorRef} />
             <PendingFilesTray channelId={channel.id} anchorRef={anchorRef} />
             {popoverOpen && (
                 <ActiveSharesPopover
@@ -1076,7 +1243,13 @@ export default definePlugin({
             showToast({ text: `DiscordP2P: ${err?.message || err}`, variant: "critical" });
         });
         startBrowserRpcSync();
-        document.addEventListener("drop", onDropCapture, { capture: true });
+        window.addEventListener("dragenter", onDragEnterCapture, { capture: true });
+        window.addEventListener("dragover", onDragOverCapture, { capture: true });
+        window.addEventListener("dragleave", onDragLeaveCapture, { capture: true });
+        window.addEventListener("drop", onDropCapture, { capture: true });
+        window.addEventListener("dragend", onDragReset, { capture: true });
+        window.addEventListener("blur", onDragReset);
+        document.addEventListener("visibilitychange", onVisibilityReset);
         document.addEventListener("paste", onPasteCapture, { capture: true });
         document.addEventListener("change", onFileInputChangeCapture, { capture: true });
         document.addEventListener("keydown", onKeyDownCapture, { capture: true });
@@ -1093,8 +1266,15 @@ export default definePlugin({
             clearInterval(updateCheckTimer);
             updateCheckTimer = null;
         }
+        setDraggingFile(false);
         stopBrowserRpcSync();
-        document.removeEventListener("drop", onDropCapture, { capture: true });
+        window.removeEventListener("dragenter", onDragEnterCapture, { capture: true });
+        window.removeEventListener("dragover", onDragOverCapture, { capture: true });
+        window.removeEventListener("dragleave", onDragLeaveCapture, { capture: true });
+        window.removeEventListener("drop", onDropCapture, { capture: true });
+        window.removeEventListener("dragend", onDragReset, { capture: true });
+        window.removeEventListener("blur", onDragReset);
+        document.removeEventListener("visibilitychange", onVisibilityReset);
         document.removeEventListener("paste", onPasteCapture, { capture: true });
         document.removeEventListener("change", onFileInputChangeCapture, { capture: true });
         document.removeEventListener("keydown", onKeyDownCapture, { capture: true });
