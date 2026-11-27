@@ -1,5 +1,6 @@
-# Local Vencord checkout & release artifacts (kept out of git source)
+# Local Vencord/Equicord checkouts & release artifacts (kept out of git source)
 Vencord/
+Equicord/
 release-out/
 rust-standalone/target/
 rust-standalone/assets/
