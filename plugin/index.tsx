@@ -36,6 +36,7 @@ import {
     formatBytes,
     formatShareMessage,
     Native,
+    resolveNativeFilePath,
     SelectedFileEntry,
     usePluginState
 } from "./controller";
@@ -349,7 +350,8 @@ function handleCapturedFiles(rawFiles: FileList | File[], cancelOriginal: () => 
 
     const entries: SelectedFileEntry[] = oversized.map(file => ({
         kind: "web",
-        file
+        file,
+        filePath: resolveNativeFilePath(file)
     }));
     controller.addPendingFiles(channel.id, entries);
 }
@@ -538,7 +540,7 @@ const onDropCapture = (e: DragEvent) => {
             const entry = (item as any).webkitGetAsEntry?.();
             const rawFile = item.getAsFile();
             if (entry?.isDirectory) {
-                const nativePath = typeof (rawFile as any)?.path === "string" ? String((rawFile as any).path) : undefined;
+                const nativePath = resolveNativeFilePath(rawFile);
                 capturedDirs.push({ entry, nativePath });
             } else if (rawFile) {
                 regularFiles.push(rawFile);
@@ -574,7 +576,7 @@ const onDropCapture = (e: DragEvent) => {
             const limit = getMaxDiscordFileSizeBytes(channel);
             const normalFiles: File[] = [];
             for (const f of regularFiles) {
-                if (f.size > limit) queued.push({ kind: "web", file: f });
+                if (f.size > limit) queued.push({ kind: "web", file: f, filePath: resolveNativeFilePath(f) });
                 else normalFiles.push(f);
             }
 
@@ -609,7 +611,11 @@ const onDropCapture = (e: DragEvent) => {
         UploadHandler.promptToUpload(normal, channel, DraftType.ChannelMessage);
     }
     if (oversized.length > 0) {
-        controller.addPendingFiles(channel.id, oversized.map(file => ({ kind: "web", file })));
+        controller.addPendingFiles(channel.id, oversized.map(file => ({
+            kind: "web",
+            file,
+            filePath: resolveNativeFilePath(file)
+        })));
     }
 };
 

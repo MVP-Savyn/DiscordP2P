@@ -192,11 +192,30 @@ function setupDiscordP2PAddonHooks() {
         return origHandle(channel, listener);
     };
 
-    // 3. Preserve Vencord/Equicord CSP handler while adding DiscordP2P's allowed domains
+    // 3. Register lightweight preload (exposes webUtils.getPathForFile) + preserve CSP overrides
     const cspPolicies = globalThis.__DP2P_CSP_POLICIES__ || {};
     const hostEntries = Object.entries(cspPolicies);
-    if (hostEntries.length > 0) {
-        app.whenReady().then(() => {
+    const preloadPath = path.join(ADDON_DIR, "addon-preload.js");
+
+    app.whenReady().then(() => {
+        if (fs.existsSync(preloadPath)) {
+            try {
+                if (typeof session.defaultSession.registerPreloads === "function") {
+                    session.defaultSession.registerPreloads([{ type: "frame", id: "dp2p-preload", filePath: preloadPath }]);
+                    logRuntime("Registered addon-preload.js via session.registerPreloads");
+                } else if (typeof session.defaultSession.setPreloads === "function") {
+                    const existing = session.defaultSession.getPreloads?.() || [];
+                    if (!existing.includes(preloadPath)) {
+                        session.defaultSession.setPreloads([...existing, preloadPath]);
+                        logRuntime("Registered addon-preload.js via session.setPreloads");
+                    }
+                }
+            } catch (err) {
+                logRuntime("WARN addon-preload registration failed: " + (err?.message || err));
+            }
+        }
+
+        if (hostEntries.length > 0) {
             try {
                 const wr = session.defaultSession.webRequest;
                 const origOnHeaders = wr.onHeadersReceived.bind(wr);
@@ -239,8 +258,8 @@ function setupDiscordP2PAddonHooks() {
             } catch (err) {
                 console.error("[DiscordP2P Add-on] Error configurando CSP:", err);
             }
-        }).catch(() => {});
-    }
+        }
+    }).catch(() => {});
 }
 
 const targetPatcher = resolveOriginalPatcher();

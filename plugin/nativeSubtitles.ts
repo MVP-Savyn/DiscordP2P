@@ -72,7 +72,7 @@ const MP4_COPY_AUDIO_CODECS = new Set(["aac", "mp3"]);
 
 export type H264EncoderKind = "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264";
 
-const binaryPathCache = new Map<string, string | null>();
+const binaryPathCache = new Map<string, string>();
 const metaCache = new Map<string, Promise<MediaMeta | null>>();
 const vttCache = new Map<string, Map<number, Buffer>>();
 const extractInFlight = new Map<string, Promise<void>>();
@@ -81,17 +81,57 @@ const openSubUrlsByShare = new Map<string, Map<string, string>>();
 const openSubVttCache = new Map<string, Buffer>();
 let cachedBestEncoder: Promise<H264EncoderKind> | null = null;
 
-export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<string | null> {
-    if (binaryPathCache.has(name)) {
-        return binaryPathCache.get(name) ?? null;
+function logMediaDiag(msg: string) {
+    try {
+        const logPath = path.join(process.env.LOCALAPPDATA || os.tmpdir(), "DiscordP2P", "addon-runtime.log");
+        fs.mkdirSync(path.dirname(logPath), { recursive: true });
+        fs.appendFileSync(logPath, `[${new Date().toISOString()}] [Media] ${msg}\n`, "utf8");
+    } catch {
+        // ignore log write failures
     }
+    console.warn(`[DiscordP2P Media] ${msg}`);
+}
+
+function resolveRealBinaryPath(candidate: string): string {
+    try {
+        return fs.realpathSync(candidate);
+    } catch {
+        return candidate;
+    }
+}
+
+export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<string | null> {
+    const cached = binaryPathCache.get(name);
+    if (cached && fs.existsSync(cached)) {
+        return cached;
+    }
+    binaryPathCache.delete(name);
 
     const exe = process.platform === "win32" ? `${name}.exe` : name;
     const candidates: string[] = [];
 
-    if (process.platform === "win32" && process.env.LOCALAPPDATA) {
-        candidates.push(path.join(process.env.LOCALAPPDATA, "Microsoft", "WinGet", "Links", exe));
-        candidates.push(path.join(process.env.LOCALAPPDATA, "Programs", "ffmpeg", "bin", exe));
+    if (process.platform === "win32") {
+        const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+        candidates.push(path.join(localAppData, "Microsoft", "WinGet", "Links", exe));
+        candidates.push(path.join(localAppData, "Programs", "ffmpeg", "bin", exe));
+        candidates.push(path.join("C:\\", "ffmpeg", "bin", exe));
+        candidates.push(path.join("C:\\", "Program Files", "ffmpeg", "bin", exe));
+
+        const wingetPkgs = path.join(localAppData, "Microsoft", "WinGet", "Packages");
+        try {
+            if (fs.existsSync(wingetPkgs)) {
+                for (const pkg of fs.readdirSync(wingetPkgs)) {
+                    if (!/ffmpeg/i.test(pkg)) continue;
+                    const pkgDir = path.join(wingetPkgs, pkg);
+                    candidates.push(path.join(pkgDir, "bin", exe));
+                    try {
+                        for (const sub of fs.readdirSync(pkgDir)) {
+                            candidates.push(path.join(pkgDir, sub, "bin", exe));
+                        }
+                    } catch { /* ignore */ }
+                }
+            }
+        } catch { /* ignore */ }
     }
     if (process.env.USERPROFILE) {
         candidates.push(path.join(process.env.USERPROFILE, "scoop", "shims", exe));
@@ -99,8 +139,9 @@ export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<strin
 
     for (const c of candidates) {
         if (fs.existsSync(c)) {
-            binaryPathCache.set(name, c);
-            return c;
+            const real = resolveRealBinaryPath(c);
+            binaryPathCache.set(name, real);
+            return real;
         }
     }
 
@@ -110,7 +151,7 @@ export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<strin
             if (!err && stdout) {
                 const first = stdout.trim().split(/\r?\n/)[0]?.trim();
                 if (first && fs.existsSync(first)) {
-                    resolve(first);
+                    resolve(resolveRealBinaryPath(first));
                     return;
                 }
             }
@@ -118,7 +159,11 @@ export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<strin
         });
     });
 
-    binaryPathCache.set(name, resolved);
+    if (resolved) {
+        binaryPathCache.set(name, resolved);
+    } else {
+        logMediaDiag(`${name} no encontrado en rutas conocidas ni en PATH`);
+    }
     return resolved;
 }
 
@@ -277,11 +322,15 @@ export async function probeMediaMeta(share: ShareRecord, localPort: number, inte
         const stdout = await new Promise<string>((resolve, reject) => {
             execFile(
                 ffprobe,
-                ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", source],
-                { timeout: 15000, maxBuffer: 6 * 1024 * 1024, windowsHide: true },
-                (err, out) => {
-                    if (err) reject(err);
-                    else resolve(out || "{}");
+                ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", source],
+                { timeout: 25000, maxBuffer: 6 * 1024 * 1024, windowsHide: true },
+                (err, out, serr) => {
+                    if (err) {
+                        logMediaDiag(`ffprobe fallo (${share.filename}, disk=${Boolean(share.filePath)}): ${err.message} ${String(serr || "").trim()}`.slice(0, 500));
+                        reject(err);
+                    } else {
+                        resolve(out || "{}");
+                    }
                 }
             );
         }).catch(() => "");
@@ -291,7 +340,8 @@ export async function probeMediaMeta(share: ShareRecord, localPort: number, inte
         let parsed: any;
         try {
             parsed = JSON.parse(stdout);
-        } catch {
+        } catch (err: any) {
+            logMediaDiag(`ffprobe JSON invalido (${share.filename}): ${err?.message || err}`);
             return null;
         }
 
@@ -750,25 +800,29 @@ export function getVideoMuxArgs(videoCodec?: string): string[] {
 
 export async function probeBestH264Encoder(): Promise<H264EncoderKind> {
     if (cachedBestEncoder) return cachedBestEncoder;
-    cachedBestEncoder = (async (): Promise<H264EncoderKind> => {
-        const ffmpeg = await findMediaBinary("ffmpeg");
-        if (!ffmpeg) return "libx264";
+    const ffmpeg = await findMediaBinary("ffmpeg");
+    if (!ffmpeg) return "libx264";
 
+    cachedBestEncoder = (async (): Promise<H264EncoderKind> => {
         const candidates: H264EncoderKind[] = ["h264_nvenc", "h264_amf", "h264_qsv"];
         for (const enc of candidates) {
             const ok = await new Promise<boolean>(resolve => {
                 execFile(
                     ffmpeg,
                     [
-                        "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=128x128:d=0.1",
+                        "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.1",
                         "-vframes", "1", "-c:v", enc, "-f", "null", "-"
                     ],
-                    { timeout: 3500, windowsHide: true },
+                    { timeout: 5000, windowsHide: true },
                     err => resolve(!err)
                 );
             });
-            if (ok) return enc;
+            if (ok) {
+                logMediaDiag(`Encoder hardware seleccionado: ${enc}`);
+                return enc;
+            }
         }
+        logMediaDiag("Encoder seleccionado: libx264 (CPU)");
         return "libx264";
     })();
     return cachedBestEncoder;

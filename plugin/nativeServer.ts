@@ -530,9 +530,11 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
         });
 
         try {
+            const isInternalRaw = parsedUrl.searchParams.get("raw") === "1";
             let offset = range.start;
             while (offset <= range.end && !closed && !res.destroyed) {
-                const chunkEnd = Math.min(offset + BRIDGE_CHUNK_SIZE, range.end + 1);
+                const stepSize = isInternalRaw && offset === range.start ? 256 * 1024 : BRIDGE_CHUNK_SIZE;
+                const chunkEnd = Math.min(offset + stepSize, range.end + 1);
                 const buf = await requestBridgeChunk(activeShare.id, offset, chunkEnd);
                 if (closed || res.destroyed) break;
                 if (buf.length === 0) break;
@@ -540,7 +542,17 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
                 activeShare.bytesServed += buf.length;
                 const canContinue = res.write(buf);
                 if (!canContinue) {
-                    await new Promise<void>(resolve => res.once("drain", resolve));
+                    await new Promise<void>(resolve => {
+                        const done = () => {
+                            res.off("drain", done);
+                            res.off("close", done);
+                            res.off("error", done);
+                            resolve();
+                        };
+                        res.once("drain", done);
+                        res.once("close", done);
+                        res.once("error", done);
+                    });
                 }
                 offset += buf.length;
             }
@@ -1003,8 +1015,10 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
         ]);
         const authQs = activeShare.pin ? `?auth=${encodeURIComponent(computeShareAuthToken(activeShare))}` : "";
         if (!meta) {
+            const ext = path.extname(activeShare.filename).toLowerCase();
+            const fallbackDirectPlayable = ext === ".mp4" || ext === ".m4v" || ext === ".webm" || ext === ".ogv";
             res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-            res.end(JSON.stringify({ viewerKind, duration: 0, directPlayable: true, audioTracks: [], subtitleTracks: [], chapters: [], tmdb }));
+            res.end(JSON.stringify({ viewerKind, duration: 0, directPlayable: fallbackDirectPlayable, audioTracks: [], subtitleTracks: [], chapters: [], tmdb }));
             return;
         }
         res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -1054,97 +1068,154 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
         const copyVideo = !compat && quality === "orig" && canCopyVideoForMp4Remux(meta?.videoCodec);
         const selectedAudio = meta?.audioTracks?.find(t => t.index === audioIdx);
         const copyAudio = canCopyAudioForMp4Remux(selectedAudio?.codec);
+        const sourceInput = getShareMediaSource(activeShare, localPort, SERVER_SECRET);
 
-        const args: string[] = ["-hide_banner", "-v", "error", "-fflags", "+genpts+discardcorrupt"];
-        if (startSec > 0) {
-            args.push("-ss", startSec.toFixed(2));
-        }
-        args.push("-i", getShareMediaSource(activeShare, localPort, SERVER_SECRET));
+        const qPreset = quality === "480p"
+            ? { h: 480, br: "1500k", max: "1800k", buf: "3000k", crf: "23" }
+            : quality === "720p"
+                ? { h: 720, br: "4M", max: "4800k", buf: "8M", crf: "21" }
+                : quality === "1080p"
+                    ? { h: 1080, br: "8M", max: "9500k", buf: "16M", crf: "19" }
+                    : null;
 
-        if (audioOnly) {
-            args.push("-vn", "-map", `0:a:${audioIdx}?`, "-sn", "-dn");
-            args.push("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "320k", "-af", "aresample=async=1:first_pts=0");
-        } else {
-            args.push("-map", "0:v:0", "-map", `0:a:${audioIdx}?`, "-sn", "-dn");
-            if (copyVideo) {
-                args.push(...getVideoMuxArgs(meta?.videoCodec));
+        const buildStreamArgs = (encoder: "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264") => {
+            const args: string[] = ["-hide_banner", "-v", "error", "-fflags", "+genpts+discardcorrupt"];
+            if (startSec > 0) {
+                args.push("-ss", startSec.toFixed(2));
+            }
+            args.push("-i", sourceInput);
+
+            if (audioOnly) {
+                args.push("-vn", "-map", `0:a:${audioIdx}?`, "-sn", "-dn");
+                args.push("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "320k", "-af", "aresample=async=1:first_pts=0");
             } else {
-                const qPreset = quality === "480p"
-                    ? { h: 480, br: "1500k", max: "1800k", buf: "3000k", crf: "23" }
-                    : quality === "720p"
-                        ? { h: 720, br: "4M", max: "4800k", buf: "8M", crf: "21" }
-                        : quality === "1080p"
-                            ? { h: 1080, br: "8M", max: "9500k", buf: "16M", crf: "19" }
-                            : null;
-
-                if (qPreset) {
-                    args.push("-vf", `scale=-2:'min(${qPreset.h},ih)'`);
-                }
-                const encoder = await probeBestH264Encoder();
-                if (encoder === "h264_nvenc") {
-                    args.push("-c:v", "h264_nvenc", "-preset", "p4");
-                    if (qPreset) args.push("-rc", "vbr", "-b:v", qPreset.br, "-maxrate", qPreset.max, "-bufsize", qPreset.buf);
-                    else args.push("-rc", "vbr", "-cq", "18");
-                    args.push("-pix_fmt", "yuv420p");
-                } else if (encoder === "h264_amf") {
-                    args.push("-c:v", "h264_amf", "-quality", "balanced");
-                    if (qPreset) args.push("-rc", "vbr_peak", "-b:v", qPreset.br, "-maxrate", qPreset.max, "-bufsize", qPreset.buf);
-                    else args.push("-rc", "cqp", "-qp_i", "18", "-qp_p", "18");
-                    args.push("-pix_fmt", "yuv420p");
-                } else if (encoder === "h264_qsv") {
-                    args.push("-c:v", "h264_qsv", "-preset", "faster");
-                    if (qPreset) args.push("-b:v", qPreset.br, "-maxrate", qPreset.max, "-bufsize", qPreset.buf);
-                    else args.push("-global_quality", "18");
-                    args.push("-pix_fmt", "yuv420p");
+                args.push("-map", "0:v:0", "-map", `0:a:${audioIdx}?`, "-sn", "-dn");
+                if (copyVideo) {
+                    args.push(...getVideoMuxArgs(meta?.videoCodec));
                 } else {
-                    args.push("-c:v", "libx264", "-preset", qPreset ? "veryfast" : "fast", "-crf", qPreset ? qPreset.crf : "17", "-pix_fmt", "yuv420p");
-                    if (qPreset) args.push("-maxrate", qPreset.max, "-bufsize", qPreset.buf);
+                    if (qPreset) {
+                        args.push("-vf", `scale=-2:'trunc(min(${qPreset.h},ih)/2)*2'`);
+                    }
+                    if (encoder === "h264_nvenc") {
+                        args.push("-c:v", "h264_nvenc", "-preset", "p4");
+                        if (qPreset) args.push("-rc", "vbr", "-b:v", qPreset.br, "-maxrate", qPreset.max, "-bufsize", qPreset.buf);
+                        else args.push("-rc", "vbr", "-cq", "18");
+                        args.push("-pix_fmt", "yuv420p");
+                    } else if (encoder === "h264_amf") {
+                        args.push("-c:v", "h264_amf", "-quality", "balanced");
+                        if (qPreset) args.push("-rc", "vbr_peak", "-b:v", qPreset.br, "-maxrate", qPreset.max, "-bufsize", qPreset.buf);
+                        else args.push("-rc", "cqp", "-qp_i", "18", "-qp_p", "18");
+                        args.push("-pix_fmt", "yuv420p");
+                    } else if (encoder === "h264_qsv") {
+                        args.push("-c:v", "h264_qsv", "-preset", "faster");
+                        if (qPreset) args.push("-b:v", qPreset.br, "-maxrate", qPreset.max, "-bufsize", qPreset.buf);
+                        else args.push("-global_quality", "18");
+                        args.push("-pix_fmt", "yuv420p");
+                    } else {
+                        args.push("-c:v", "libx264", "-preset", qPreset ? "veryfast" : "fast", "-crf", qPreset ? qPreset.crf : "17", "-pix_fmt", "yuv420p");
+                        if (qPreset) args.push("-maxrate", qPreset.max, "-bufsize", qPreset.buf);
+                    }
+                }
+                if (copyAudio) {
+                    args.push("-c:a", "copy");
+                } else {
+                    args.push("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "256k", "-af", "aresample=async=1:first_pts=0");
                 }
             }
-            if (copyAudio) {
-                args.push("-c:a", "copy");
-            } else {
-                args.push("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "256k", "-af", "aresample=async=1:first_pts=0");
-            }
-        }
-        args.push(
-            "-avoid_negative_ts", "make_zero",
-            "-max_muxing_queue_size", "1024",
-            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-            "-f", "mp4",
-            "pipe:1"
-        );
+            args.push(
+                "-avoid_negative_ts", "make_zero",
+                "-max_muxing_queue_size", "1024",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4",
+                "pipe:1"
+            );
+            return args;
+        };
 
-        res.writeHead(200, {
-            ...corsHeaders,
-            "Content-Type": audioOnly ? "audio/mp4" : "video/mp4",
-            "Cache-Control": "no-store",
-            "X-Accel-Buffering": "no"
-        });
-        res.socket?.setNoDelay(true);
-        res.flushHeaders();
-
-        const proc = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-        activeFfmpegProcs.add(proc);
+        const initialEncoder = (copyVideo || audioOnly) ? "libx264" : await probeBestH264Encoder();
+        let activeProc: ChildProcess | null = null;
+        let clientClosed = false;
         const cleanupProc = () => {
-            activeFfmpegProcs.delete(proc);
-            if (!proc.killed) {
-                try { proc.kill("SIGKILL"); } catch { /* ignore */ }
+            clientClosed = true;
+            if (activeProc && !activeProc.killed) {
+                activeFfmpegProcs.delete(activeProc);
+                try { activeProc.kill("SIGKILL"); } catch { /* ignore */ }
             }
         };
         res.on("close", cleanupProc);
-        proc.stdout?.on("data", chunk => {
-            activeShare.bytesServed += chunk.length;
-        });
-        proc.stdout?.pipe(res);
-        proc.once("error", () => {
-            activeFfmpegProcs.delete(proc);
-            if (!res.destroyed) res.destroy();
-        });
-        proc.once("exit", () => {
-            activeFfmpegProcs.delete(proc);
-            if (!res.writableEnded && !res.destroyed) res.end();
-        });
+
+        const spawnStreamAttempt = (encoder: "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264", allowCpuFallback: boolean) => {
+            if (clientClosed || res.destroyed) return;
+            const args = buildStreamArgs(encoder);
+            const proc = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+            activeProc = proc;
+            activeFfmpegProcs.add(proc);
+
+            let sentHeaders = false;
+            let stderrText = "";
+            let handledEnd = false;
+
+            proc.stderr?.on("data", c => {
+                if (stderrText.length < 4096) stderrText += Buffer.from(c).toString("utf8");
+            });
+
+            proc.stdout?.on("data", chunk => {
+                if (clientClosed || res.destroyed) return;
+                if (!sentHeaders) {
+                    sentHeaders = true;
+                    res.writeHead(200, {
+                        ...corsHeaders,
+                        "Content-Type": audioOnly ? "audio/mp4" : "video/mp4",
+                        "Cache-Control": "no-store",
+                        "X-Accel-Buffering": "no"
+                    });
+                    res.socket?.setNoDelay(true);
+                }
+                activeShare.bytesServed += chunk.length;
+                res.write(chunk);
+            });
+
+            proc.stdout?.on("end", () => {
+                if (sentHeaders && !res.writableEnded && !res.destroyed) {
+                    res.end();
+                }
+            });
+
+            const onFailureBeforeHeaders = (reason: string) => {
+                if (handledEnd || clientClosed || res.destroyed) return;
+                handledEnd = true;
+                activeFfmpegProcs.delete(proc);
+                if (activeProc === proc) activeProc = null;
+
+                if (!sentHeaders) {
+                    const detail = stderrText.trim() || reason;
+                    console.warn(`[DiscordP2P Stream] ${encoder} fallo (${activeShare.filename}): ${detail}`);
+                    if (allowCpuFallback && !copyVideo && !audioOnly && encoder !== "libx264") {
+                        spawnStreamAttempt("libx264", false);
+                        return;
+                    }
+                    if (!res.headersSent) {
+                        res.writeHead(500, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+                        res.end(`Error de transcodificación: ${detail.slice(0, 300)}`);
+                    }
+                } else if (!res.writableEnded && !res.destroyed) {
+                    res.end();
+                }
+            };
+
+            proc.once("error", err => onFailureBeforeHeaders(err?.message || "spawn error"));
+            proc.once("exit", (code, sig) => {
+                activeFfmpegProcs.delete(proc);
+                if (activeProc === proc) activeProc = null;
+                if (!sentHeaders && (code !== 0 || sig)) {
+                    onFailureBeforeHeaders(`exit ${code ?? sig ?? "?"}`);
+                } else if (sentHeaders && !res.writableEnded && !res.destroyed) {
+                    res.end();
+                }
+            });
+        };
+
+        spawnStreamAttempt(initialEncoder, true);
         return;
     }
 

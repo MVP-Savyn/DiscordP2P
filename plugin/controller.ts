@@ -273,9 +273,10 @@ class DiscordP2PController {
             this.seeder.removeSource(old.token);
             await this.seeder.ensureConnected();
             updated.url = this.seeder.buildShareUrl(settings.store.webrtcReceiverUrl, updated);
+            const bridgeEntry = this.bridge.getFile(updated.id);
             this.seeder.addSource({
                 share: updated,
-                file: this.bridge.getFile(updated.id),
+                file: Array.isArray(bridgeEntry) ? undefined : bridgeEntry,
                 localServerPort: this.state.port ?? undefined
             });
         }
@@ -658,6 +659,20 @@ export function usePluginState(): PluginRuntimeState {
     return state;
 }
 
+export function resolveNativeFilePath(file: File | null | undefined): string | undefined {
+    if (!file) return undefined;
+    try {
+        const fromPreload = (window as any).__DP2P_PRELOAD__?.getPathForFile?.(file);
+        if (typeof fromPreload === "string" && fromPreload.length > 0) {
+            return fromPreload;
+        }
+    } catch {
+        // ignore preload path lookup error
+    }
+    const maybePath = (file as any).path;
+    return typeof maybePath === "string" && maybePath.length > 0 ? maybePath : undefined;
+}
+
 export function extractFileDescriptor(entry: SelectedFileEntry): {
     filename: string;
     size: number;
@@ -695,13 +710,13 @@ export function extractFileDescriptor(entry: SelectedFileEntry): {
             webFolderEntries: entry.entries
         };
     }
-    const maybePath = (entry.file as any).path;
+    const resolvedPath = entry.filePath || resolveNativeFilePath(entry.file);
     return {
         filename: entry.file.name,
         size: entry.file.size,
         mimeType: entry.file.type || "application/octet-stream",
         lastModified: entry.file.lastModified,
-        filePath: entry.filePath || (typeof maybePath === "string" && maybePath.length > 0 ? maybePath : undefined),
+        filePath: resolvedPath,
         file: entry.file
     };
 }

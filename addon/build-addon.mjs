@@ -261,6 +261,7 @@ try {
 }
 
 fs.copyFileSync(path.join(__dirname, "chain-loader.js"), path.join(outDir, "chain-loader.js"));
+fs.copyFileSync(path.join(__dirname, "addon-preload.js"), path.join(outDir, "addon-preload.js"));
 
 const files = fs.readdirSync(outDir);
 for (const f of files) {

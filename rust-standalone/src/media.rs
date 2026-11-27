@@ -72,7 +72,23 @@ pub fn find_media_binary(name: &str) -> Option<PathBuf> {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         candidates.push(PathBuf::from(&local).join("Microsoft").join("WinGet").join("Links").join(&exe));
         candidates.push(PathBuf::from(&local).join("Programs").join("ffmpeg").join("bin").join(&exe));
+        let pkgs = PathBuf::from(&local).join("Microsoft").join("WinGet").join("Packages");
+        if let Ok(entries) = std::fs::read_dir(&pkgs) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.file_name().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase().contains("ffmpeg")).unwrap_or(false) {
+                    candidates.push(p.join("bin").join(&exe));
+                    if let Ok(subs) = std::fs::read_dir(&p) {
+                        for sub in subs.flatten() {
+                            candidates.push(sub.path().join("bin").join(&exe));
+                        }
+                    }
+                }
+            }
+        }
     }
+    candidates.push(PathBuf::from(r"C:\ffmpeg\bin").join(&exe));
+    candidates.push(PathBuf::from(r"C:\Program Files\ffmpeg\bin").join(&exe));
     if let Ok(profile) = std::env::var("USERPROFILE") {
         candidates.push(PathBuf::from(profile).join("scoop").join("shims").join(&exe));
     }
@@ -81,7 +97,7 @@ pub fn find_media_binary(name: &str) -> Option<PathBuf> {
             candidates.push(dir.join(&exe));
         }
     }
-    candidates.into_iter().find(|p| p.is_file())
+    candidates.into_iter().find(|p| p.is_file()).map(|p| std::fs::canonicalize(&p).unwrap_or(p))
 }
 
 fn lang_name(code: &str) -> Option<&'static str> {
@@ -469,7 +485,7 @@ pub async fn probe_best_h264_encoder(state: &Arc<AppState>) -> String {
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=black:s=64x64:d=0.1",
+                "color=c=black:s=320x240:d=0.1",
                 "-frames:v",
                 "1",
                 "-c:v",

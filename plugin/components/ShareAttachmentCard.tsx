@@ -497,16 +497,36 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
     }, [activeSubIdx, subTracks, authToken]);
 
     const languageGroups = useMemo(() => {
-        const order: string[] = [];
+        const PRIORITY_LANGS = ["Español", "Español (Latino)", "Inglés"];
+        const originRank = (o?: SubtitleOrigin) => (o === "local" ? 1 : o === "opensubtitles" ? 2 : 0);
         const byLang = new Map<string, RemoteSubtitleTrack[]>();
         for (const t of subTracks) {
             const grp = t.languageGroup || t.label || "Otro";
-            if (!byLang.has(grp)) {
-                byLang.set(grp, []);
-                order.push(grp);
-            }
+            if (!byLang.has(grp)) byLang.set(grp, []);
             byLang.get(grp)!.push(t);
         }
+        for (const arr of byLang.values()) {
+            arr.sort((a, b) => {
+                const oa = originRank(a.origin);
+                const ob = originRank(b.origin);
+                if (oa !== ob) return oa - ob;
+                const da = a.isDefault ? 0 : 1;
+                const db = b.isDefault ? 0 : 1;
+                if (da !== db) return da - db;
+                return a.index - b.index;
+            });
+        }
+        const order = Array.from(byLang.keys()).sort((a, b) => {
+            const aNat = (byLang.get(a) || []).some(x => (x.origin || "native") !== "opensubtitles");
+            const bNat = (byLang.get(b) || []).some(x => (x.origin || "native") !== "opensubtitles");
+            if (aNat !== bNat) return aNat ? -1 : 1;
+            const ia = PRIORITY_LANGS.indexOf(a);
+            const ib = PRIORITY_LANGS.indexOf(b);
+            if (ia !== -1 || ib !== -1) {
+                return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+            }
+            return a.localeCompare(b);
+        });
         return { order, byLang };
     }, [subTracks]);
 
@@ -516,7 +536,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
         setPinBusy(true);
         setPinError(false);
         try {
-            const r = await fetch(`${cf.origin}/unlock/${cf.token}`, {
+            const r = await fetch(`${cf.origin}/auth/${cf.token}`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ pin: pinInput.trim() })
@@ -746,7 +766,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
 
                 {playing && !pinLocked && !expiredMsg && cf && (
                     <div className="vc-dp2p-inline-controls">
-                        {audioTracks.length > 1 && (
+                        {audioTracks.length > 0 && (
                             <div className="vc-dp2p-ctrl-rel">
                                 <button
                                     type="button"

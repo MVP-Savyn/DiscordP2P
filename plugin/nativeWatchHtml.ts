@@ -1330,7 +1330,10 @@ export const WATCH_PLAYER_JS = `(() => {
 
   audioBtn.onclick = () => {
     const list = meta?.audioTracks || [];
-    if (!list.length) { showOsd("Sin pistas de audio adicionales", 1200); return; }
+    if (!list.length) {
+      showOsd(metaResolved ? "Sin pistas de audio adicionales" : "Cargando pistas de audio...", 1200);
+      return;
+    }
     openPopover("audio", audioBtn, [
       { header: "Audio" },
       ...list.map(t => ({
@@ -1425,6 +1428,8 @@ export const WATCH_PLAYER_JS = `(() => {
   subBtn.onclick = () => {
     const PRIORITY_LANGS = ["Español", "Español (Latino)", "Inglés"];
 
+    const originRank = o => (o === "native" ? 0 : (o === "local" ? 1 : 2));
+
     const buildSubMenu = () => {
       const list = getAllSubTracks();
       const grouped = new Map();
@@ -1434,15 +1439,27 @@ export const WATCH_PLAYER_JS = `(() => {
         grouped.get(g).push(t);
       });
 
+      for (const arr of grouped.values()) {
+        arr.sort((a, b) => {
+          const oa = originRank(a.origin);
+          const ob = originRank(b.origin);
+          if (oa !== ob) return oa - ob;
+          const da = a.isDefault ? 0 : 1;
+          const db = b.isDefault ? 0 : 1;
+          if (da !== db) return da - db;
+          return (Number(a.index) || 0) - (Number(b.index) || 0);
+        });
+      }
+
       const langs = Array.from(grouped.keys()).sort((a, b) => {
+        const aNat = grouped.get(a).some(x => x.origin === "native" || x.origin === "local");
+        const bNat = grouped.get(b).some(x => x.origin === "native" || x.origin === "local");
+        if (aNat !== bNat) return aNat ? -1 : 1;
         const ia = PRIORITY_LANGS.indexOf(a);
         const ib = PRIORITY_LANGS.indexOf(b);
         if (ia !== -1 || ib !== -1) {
           return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
         }
-        const aNat = grouped.get(a).some(x => x.origin === "native");
-        const bNat = grouped.get(b).some(x => x.origin === "native");
-        if (aNat !== bNat) return aNat ? -1 : 1;
         return a.localeCompare(b);
       });
 

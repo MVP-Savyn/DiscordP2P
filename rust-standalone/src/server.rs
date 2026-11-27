@@ -704,15 +704,23 @@ async fn handle_meta(
             }
             val
         }
-        None => serde_json::json!({
-            "viewerKind": viewer_kind,
-            "duration": 0,
-            "directPlayable": true,
-            "audioTracks": [],
-            "subtitleTracks": [],
-            "chapters": [],
-            "tmdb": tmdb
-        }),
+        None => {
+            let ext_lower = Path::new(&share.filename)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            let fallback_direct = matches!(ext_lower.as_str(), "mp4" | "m4v" | "webm" | "ogv");
+            serde_json::json!({
+                "viewerKind": viewer_kind,
+                "duration": 0,
+                "directPlayable": fallback_direct,
+                "audioTracks": [],
+                "subtitleTracks": [],
+                "chapters": [],
+                "tmdb": tmdb
+            })
+        }
     };
 
     Response::builder()
@@ -819,7 +827,7 @@ async fn handle_stream(
             };
             if let Some((h, _, _, _, _)) = q_preset {
                 args.push("-vf".into());
-                args.push(format!("scale=-2:'min({},ih)'", h));
+                args.push(format!("scale=-2:'trunc(min({},ih)/2)*2'", h));
             }
             let enc = probe_best_h264_encoder(&state).await;
             match enc.as_str() {
