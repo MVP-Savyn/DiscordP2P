@@ -431,6 +431,7 @@ async fn handle_m3u_named(
 async fn handle_meta(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(share) = state.get_share_by_token(&token) else {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Not found" }))).into_response();
@@ -439,10 +440,23 @@ async fn handle_meta(
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Inactive" }))).into_response();
     }
 
-    let (meta, tmdb) = tokio::join!(
-        probe_media_meta(&state, &share),
-        lookup_tmdb_for_filename(&state, &share.filename)
-    );
+    let fast_mode = query.get("fast").map(|v| v == "1").unwrap_or(false);
+    let (meta, tmdb) = if fast_mode {
+        (probe_media_meta(&state, &share).await, None)
+    } else {
+        tokio::join!(
+            probe_media_meta(&state, &share),
+            async {
+                tokio::time::timeout(
+                    std::time::Duration::from_millis(900),
+                    lookup_tmdb_for_filename(&state, &share.filename),
+                )
+                .await
+                .ok()
+                .flatten()
+            }
+        )
+    };
 
     let json = match meta {
         Some(m) => {
@@ -521,7 +535,13 @@ async fn handle_stream(
         .map(|a| a.codec.as_str());
     let copy_audio = can_copy_audio_for_mp4(selected_acodec);
 
-    let mut args: Vec<String> = vec!["-v".into(), "error".into()];
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-v".into(),
+        "error".into(),
+        "-fflags".into(),
+        "+genpts+discardcorrupt".into(),
+    ];
     if start_sec > 0.0 {
         args.push("-ss".into());
         args.push(format!("{:.2}", start_sec));
@@ -532,6 +552,8 @@ async fn handle_stream(
     args.push("0:v:0".into());
     args.push("-map".into());
     args.push(format!("0:a:{}?", audio_idx));
+    args.push("-sn".into());
+    args.push("-dn".into());
 
     if copy_video {
         for a in video_mux_args(vcodec) {
@@ -566,9 +588,24 @@ async fn handle_stream(
     if copy_audio {
         args.extend(["-c:a".into(), "copy".into()]);
     } else {
-        args.extend(["-c:a".into(), "aac".into(), "-ac".into(), "2".into(), "-b:a".into(), "320k".into()]);
+        args.extend([
+            "-c:a".into(),
+            "aac".into(),
+            "-ac".into(),
+            "2".into(),
+            "-ar".into(),
+            "48000".into(),
+            "-b:a".into(),
+            "256k".into(),
+            "-af".into(),
+            "aresample=async=1:first_pts=0".into(),
+        ]);
     }
     args.extend([
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+        "-max_muxing_queue_size".into(),
+        "1024".into(),
         "-movflags".into(),
         "frag_keyframe+empty_moov+default_base_moof".into(),
         "-f".into(),
@@ -594,7 +631,7 @@ async fn handle_stream(
     let kill_guard = ChildKillGuard(Some(child));
     let share_id = share.id.clone();
     let state_clone = Arc::clone(&state);
-    let stream = ReaderStream::with_capacity(stdout, 128 * 1024).map(move |res| {
+    let stream = ReaderStream::with_capacity(stdout, 256 * 1024).map(move |res| {
         let _keep = &kill_guard;
         if let Ok(ref b) = res {
             state_clone.add_bytes_served(&share_id, b.len() as u64);
@@ -607,6 +644,7 @@ async fn handle_stream(
         .header(header::CONTENT_TYPE, "video/mp4")
         .header("Access-Control-Allow-Origin", "*")
         .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Accel-Buffering", "no")
         .body(Body::from_stream(stream))
         .unwrap()
 }

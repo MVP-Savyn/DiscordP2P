@@ -88,10 +88,13 @@ export const WATCH_PLAYER_JS = `(() => {
   const popover = document.getElementById("popover");
   const infoText = document.getElementById("infoText");
 
+  const IS_NON_NATIVE_CONTAINER = /\\.(mkv|avi|ts|m2ts|wmv|flv)$/i.test(FILENAME);
   let meta = null;
+  let metaResolved = false;
+  let metaReadyPromise = null;
   let totalDuration = 0;
   let streamOffset = 0;
-  let useStreamEndpoint = false;
+  let useStreamEndpoint = IS_NON_NATIVE_CONTAINER;
   let forceCompatH264 = false;
   let hwDecodeActive = false;
   let currentAudioIdx = 0;
@@ -578,8 +581,25 @@ export const WATCH_PLAYER_JS = `(() => {
       if (centerPlay) centerPlay.classList.add("hidden");
     }
 
+    const isTargetInBufferedRange = relSec => {
+      if (!Number.isFinite(relSec) || relSec < 0 || !player.buffered || player.buffered.length === 0) return false;
+      for (let i = 0; i < player.buffered.length; i++) {
+        const start = player.buffered.start(i);
+        const end = player.buffered.end(i);
+        if (relSec >= start && relSec <= Math.max(start, end - 0.35)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     if (!useStreamEndpoint && !forceCompatH264 && currentAudioIdx === 0 && Number.isFinite(player.duration)) {
       player.currentTime = target;
+      updateTimeUI();
+    } else if (player.getAttribute("src") && isTargetInBufferedRange(target - streamOffset)) {
+      player.currentTime = target - streamOffset;
+      if (!keepPaused && player.paused) await playWithAutoplayFallback();
+      else if (keepPaused && !player.paused) player.pause();
       updateTimeUI();
     } else {
       await loadSourceAt(target, keepPaused);
@@ -1008,13 +1028,18 @@ export const WATCH_PLAYER_JS = `(() => {
     player.volume = desiredVolume > 0 ? desiredVolume : 0.5;
     syncVolumeUI();
 
+    if (!metaResolved && metaReadyPromise) {
+      showOsd("Preparando vídeo...");
+      try { await metaReadyPromise; } catch {}
+    }
+
     if (currentRoom) {
       const data = await roomAction("join", { roomId: currentRoom.roomId });
       if (data && data.room) return;
     }
 
     if (!player.getAttribute("src")) {
-      await loadSourceAt(0, false);
+      await loadSourceAt(streamOffset > 0 ? streamOffset : 0, false);
     } else {
       await playWithAutoplayFallback();
     }
@@ -1846,6 +1871,7 @@ export const WATCH_PLAYER_JS = `(() => {
       updateTimeUI();
       updateInfoSummary();
     }
+    metaResolved = true;
 
     const reqStartMs = Date.now();
     let startAtSec = 0;
@@ -1879,9 +1905,14 @@ export const WATCH_PLAYER_JS = `(() => {
 
     isApplyingRemoteSync = true;
     if (!useStreamEndpoint && !forceCompatH264 && currentAudioIdx === 0) {
-      await loadSourceAt(startAtSec, true);
+      if (!hasStartedPlayback) {
+        await loadSourceAt(startAtSec, true);
+      }
     } else {
       streamOffset = startAtSec;
+      if (hasStartedPlayback && player.src && player.src.includes("/dl/")) {
+        await loadSourceAt(currentAbsTime(), player.paused);
+      }
       updateTimeUI();
     }
     syncPlayUI();
@@ -1897,10 +1928,10 @@ export const WATCH_PLAYER_JS = `(() => {
     scheduleRpcUpdates();
   };
 
-  fetch(META_URL)
+  metaReadyPromise = fetch(META_URL)
     .then(r => (r.ok ? r.json() : null))
-    .then(data => initPlayback(data))
-    .catch(() => initPlayback(null));
+    .catch(() => null)
+    .then(data => initPlayback(data));
 })();`;
 
 export function renderWatchPlayerHtml(params: {

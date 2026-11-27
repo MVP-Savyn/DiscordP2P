@@ -8,7 +8,8 @@ import type { ParsedShareCard, ShareProviderId } from "../types";
 const TEMPLATE_LINE_RE = /📦\s*\*\*(.+?)\*\*\s*\(([^)]+)\)\s*—\s*\[Descargar por ([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)(?:\s*\(([^)]+)\))?/g;
 const RAW_URL_RE = /https?:\/\/[^\s<>()]+/g;
-const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|ogv)$/i;
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|ogv|avi|ts|m2ts)$/i;
+const NON_NATIVE_CONTAINER_RE = /\.(mkv|avi|ts|m2ts|wmv|flv)$/i;
 
 interface RemoteSubtitleTrack {
     index: number;
@@ -17,6 +18,14 @@ interface RemoteSubtitleTrack {
     codec: string;
     isDefault: boolean;
     url: string;
+}
+
+interface RemoteAudioTrack {
+    index: number;
+    label: string;
+    language?: string;
+    codec: string;
+    isDefault: boolean;
 }
 
 function CustomP2PIcon() {
@@ -157,6 +166,10 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
     const [videoReady, setVideoReady] = useState(false);
     const [retryAttempt, setRetryAttempt] = useState(0);
     const [subTracks, setSubTracks] = useState<RemoteSubtitleTrack[]>([]);
+    const [metaResolved, setMetaResolved] = useState(false);
+    const [useStream, setUseStream] = useState(false);
+    const [audioIdx, setAudioIdx] = useState(0);
+    const [forceCompat, setForceCompat] = useState(false);
 
     useEffect(() => {
         setPlaying(false);
@@ -164,7 +177,11 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
         setVideoReady(false);
         setRetryAttempt(0);
         setSubTracks([]);
-    }, [card.url]);
+        setMetaResolved(false);
+        setUseStream(NON_NATIVE_CONTAINER_RE.test(card.filename));
+        setAudioIdx(0);
+        setForceCompat(false);
+    }, [card.url, card.filename]);
 
     useEffect(() => {
         const video = videoRef.current;
@@ -188,29 +205,55 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
     useEffect(() => {
         if (!playing || card.provider !== "cloudflare") return;
         const cf = extractCloudflareToken(card.url);
-        if (!cf) return;
+        if (!cf) {
+            setMetaResolved(true);
+            return;
+        }
 
         let cancelled = false;
-        fetch(`${cf.origin}/subs/${cf.token}`)
-            .then(r => (r.ok ? r.json() : { tracks: [] }))
+        fetch(`${cf.origin}/meta/${cf.token}?fast=1`)
+            .then(r => (r.ok ? r.json() : null))
             .then(data => {
                 if (cancelled) return;
-                const list: RemoteSubtitleTrack[] = Array.isArray(data?.tracks) ? data.tracks : [];
-                setSubTracks(list.map(t => ({ ...t, url: `${cf.origin}${t.url}` })));
+                if (data) {
+                    const audios: RemoteAudioTrack[] = Array.isArray(data.audioTracks) ? data.audioTracks : [];
+                    const defAudio = audios.find(t => t.isDefault) || audios[0];
+                    const resolvedAudioIdx = defAudio ? defAudio.index : 0;
+                    const needsRemux = data.directPlayable === false || resolvedAudioIdx !== 0;
+
+                    setAudioIdx(resolvedAudioIdx);
+                    setUseStream(needsRemux);
+
+                    const subs: RemoteSubtitleTrack[] = Array.isArray(data.subtitleTracks) ? data.subtitleTracks : [];
+                    setSubTracks(subs.map(t => ({
+                        ...t,
+                        url: t.url.startsWith("http") ? t.url : `${cf.origin}${t.url}`
+                    })));
+                } else {
+                    setUseStream(NON_NATIVE_CONTAINER_RE.test(card.filename));
+                }
+                setMetaResolved(true);
             })
-            .catch(() => { /* ignore optional subtitle probe error */ });
+            .catch(() => {
+                if (cancelled) return;
+                setUseStream(NON_NATIVE_CONTAINER_RE.test(card.filename));
+                setMetaResolved(true);
+            });
 
         return () => {
             cancelled = true;
         };
-    }, [playing, card.url, card.provider]);
+    }, [playing, card.url, card.provider, card.filename]);
 
     const canStreamInline = isVideoCard(card) && (card.provider === "cloudflare" || card.provider === "litterbox") && !videoFailed;
 
     if (canStreamInline) {
         const cf = card.provider === "cloudflare" ? extractCloudflareToken(card.url) : null;
+        const needsMetaWait = Boolean(cf) && !metaResolved;
         const baseStream = cf
-            ? `${cf.origin}/dl/${cf.token}/${cf.encodedName}?inline=1`
+            ? (useStream
+                ? `${cf.origin}/stream/${cf.token}?a=${audioIdx}${forceCompat ? "&compat=1" : ""}`
+                : `${cf.origin}/dl/${cf.token}/${cf.encodedName}?inline=1`)
             : card.url;
         const downloadUrl = cf
             ? `${cf.origin}/dl/${cf.token}/${cf.encodedName}?download=1`
@@ -220,6 +263,18 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
             : baseStream;
 
         const handleVideoError = () => {
+            if (cf && !useStream) {
+                setVideoReady(false);
+                setUseStream(true);
+                setRetryAttempt(0);
+                return;
+            }
+            if (cf && useStream && !forceCompat) {
+                setVideoReady(false);
+                setForceCompat(true);
+                setRetryAttempt(0);
+                return;
+            }
             if (retryAttempt < 1) {
                 const next = retryAttempt + 1;
                 window.setTimeout(() => setRetryAttempt(next), 1000);
@@ -259,30 +314,33 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                                 Conectando con el vídeo...
                             </div>
                         )}
-                        <video
-                            ref={videoRef}
-                            key={streamUrl}
-                            className={videoReady ? "vc-dp2p-video-player" : "vc-dp2p-video-player vc-dp2p-video-player-pending"}
-                            controls
-                            autoPlay
-                            playsInline
-                            crossOrigin={card.provider === "cloudflare" ? "anonymous" : undefined}
-                            src={streamUrl}
-                            onLoadedMetadata={() => setVideoReady(true)}
-                            onCanPlay={() => setVideoReady(true)}
-                            onError={handleVideoError}
-                        >
-                            {subTracks.map((t, idx) => (
-                                <track
-                                    key={t.index}
-                                    kind="subtitles"
-                                    label={t.label}
-                                    srcLang={t.language || "und"}
-                                    src={t.url}
-                                    default={t.isDefault || (!subTracks.some(x => x.isDefault) && idx === 0)}
-                                />
-                            ))}
-                        </video>
+                        {!needsMetaWait && (
+                            <video
+                                ref={videoRef}
+                                key={streamUrl}
+                                className={videoReady ? "vc-dp2p-video-player" : "vc-dp2p-video-player vc-dp2p-video-player-pending"}
+                                controls
+                                autoPlay
+                                playsInline
+                                preload="auto"
+                                crossOrigin={card.provider === "cloudflare" ? "anonymous" : undefined}
+                                src={streamUrl}
+                                onLoadedMetadata={() => setVideoReady(true)}
+                                onCanPlay={() => setVideoReady(true)}
+                                onError={handleVideoError}
+                            >
+                                {subTracks.map((t, idx) => (
+                                    <track
+                                        key={t.index}
+                                        kind="subtitles"
+                                        label={t.label}
+                                        srcLang={t.language || "und"}
+                                        src={t.url}
+                                        default={t.isDefault || (!subTracks.some(x => x.isDefault) && idx === 0)}
+                                    />
+                                ))}
+                            </video>
+                        )}
                     </>
                 )}
 

@@ -487,9 +487,16 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
             res.end(JSON.stringify({ error: "Not found" }));
             return;
         }
+        const fastMode = parsed.searchParams.get("fast") === "1";
+        const tmdbPromise = fastMode
+            ? Promise.resolve(null)
+            : Promise.race([
+                lookupTmdbForFilename(share.filename).catch(() => null),
+                new Promise<null>(resolve => setTimeout(() => resolve(null), 900))
+            ]);
         const [meta, tmdb] = await Promise.all([
             probeMediaMeta(share, localPort),
-            lookupTmdbForFilename(share.filename).catch(() => null)
+            tmdbPromise
         ]);
         if (!meta) {
             res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -533,12 +540,12 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
         const selectedAudio = meta?.audioTracks?.find(t => t.index === audioIdx);
         const copyAudio = canCopyAudioForMp4Remux(selectedAudio?.codec);
 
-        const args: string[] = ["-v", "error"];
+        const args: string[] = ["-hide_banner", "-v", "error", "-fflags", "+genpts+discardcorrupt"];
         if (startSec > 0) {
             args.push("-ss", startSec.toFixed(2));
         }
         args.push("-i", getShareMediaSource(share, localPort));
-        args.push("-map", "0:v:0", "-map", `0:a:${audioIdx}?`);
+        args.push("-map", "0:v:0", "-map", `0:a:${audioIdx}?`, "-sn", "-dn");
         if (copyVideo) {
             args.push(...getVideoMuxArgs(meta?.videoCodec));
         } else {
@@ -556,9 +563,11 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
         if (copyAudio) {
             args.push("-c:a", "copy");
         } else {
-            args.push("-c:a", "aac", "-ac", "2", "-b:a", "320k");
+            args.push("-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "256k", "-af", "aresample=async=1:first_pts=0");
         }
         args.push(
+            "-avoid_negative_ts", "make_zero",
+            "-max_muxing_queue_size", "1024",
             "-movflags", "frag_keyframe+empty_moov+default_base_moof",
             "-f", "mp4",
             "pipe:1"
@@ -567,10 +576,12 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
         res.writeHead(200, {
             ...corsHeaders,
             "Content-Type": "video/mp4",
-            "Cache-Control": "no-store"
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no"
         });
+        res.flushHeaders();
 
-        const proc = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        const proc = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
         res.on("close", () => {
             if (!proc.killed) {
                 try { proc.kill("SIGKILL"); } catch { /* ignore */ }
