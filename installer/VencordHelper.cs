@@ -29,7 +29,6 @@ namespace DiscordP2PHelper
                 else if (a == "--inject-mode" && i + 2 < args.Length) { action = "inject-mode"; arg1 = args[++i]; arg2 = args[++i]; }
                 else if (a == "--restart-discord" && i + 1 < args.Length) { action = "restart-dir"; arg1 = args[++i]; }
                 else if (a == "--restart-discord-auto" && i + 1 < args.Length) { action = "restart-auto"; arg1 = args[++i]; }
-                else if (a == "--detect-existing") { action = "detect"; }
                 else if (a == "--uninject") { action = "uninject"; }
                 else if (a == "--kill-standalone") { action = "kill-standalone"; }
                 else if (a == "--test-localappdata" && i + 1 < args.Length) { testLocalAppData = args[++i]; }
@@ -47,16 +46,10 @@ namespace DiscordP2PHelper
                     KillProcesses(new[] { "DiscordP2P-Standalone" });
                     return 0;
                 }
-                if (action == "detect")
-                {
-                    string detected = DetectExistingClientMod(localAppData, appData);
-                    Console.WriteLine("DETECTED=" + (detected ?? "none"));
-                    return detected == "equicord" ? 11 : (detected == "vencord" ? 10 : 0);
-                }
                 if (action == "inject-dir")
                 {
                     string settingsFolder = GuessSettingsFolderFromPath(arg1);
-                    return RunInject(arg1, settingsFolder, localAppData, appData, isTest, forceCanonical: false);
+                    return RunInjectFullBundle(arg1, settingsFolder, localAppData, appData, isTest, forceCanonical: false, disableAutoUpdate: true);
                 }
                 if (action == "inject-mode")
                 {
@@ -65,18 +58,12 @@ namespace DiscordP2PHelper
                 if (action == "restart-dir")
                 {
                     string settingsFolder = GuessSettingsFolderFromPath(arg1);
-                    return RunRestartDiscord(arg1, settingsFolder, localAppData, appData, isTest);
+                    return RunRestartDiscord(() => RunInjectFullBundle(arg1, settingsFolder, localAppData, appData, isTest, forceCanonical: true, disableAutoUpdate: true), localAppData, isTest);
                 }
                 if (action == "restart-auto")
                 {
                     string activeMode = ReadActiveMode(localAppData) ?? "vencord";
-                    string distDir, settingsFolder;
-                    if (!ResolveModeBundle(activeMode, arg1, localAppData, appData, out distDir, out settingsFolder))
-                    {
-                        Log("No se pudo resolver el bundle para el modo activo: " + activeMode);
-                        return 4;
-                    }
-                    return RunRestartDiscord(distDir, settingsFolder, localAppData, appData, isTest);
+                    return RunRestartDiscord(() => RunInjectByMode(activeMode, arg1, localAppData, appData, isTest, forceCanonical: true), localAppData, isTest);
                 }
                 if (action == "uninject")
                 {
@@ -144,107 +131,166 @@ namespace DiscordP2PHelper
             return null;
         }
 
-        private static string InspectShimModType(string resDir)
+        private static string GetAddonTargetConfigPath(string localAppData)
         {
-            string[] candidates = { Path.Combine(resDir, "app", "index.js"), Path.Combine(resDir, "app.asar") };
-            foreach (string c in candidates)
-            {
-                try
-                {
-                    if (!File.Exists(c)) continue;
-                    if (new FileInfo(c).Length > 64 * 1024) continue;
-                    string txt = File.ReadAllText(c, Encoding.UTF8);
-                    if (txt.IndexOf("equicord", StringComparison.OrdinalIgnoreCase) >= 0) return "equicord";
-                    if (txt.IndexOf("vencord", StringComparison.OrdinalIgnoreCase) >= 0) return "vencord";
-                }
-                catch { }
-            }
-            return null;
+            return Path.Combine(localAppData, "DiscordP2P", "addon-target.json");
         }
 
-        private static string DetectExistingClientMod(string localAppData, string appData)
+        private static string ExtractRequireTargetFromShim(string filePath)
         {
-            // 1. Check active Discord injection first (most authoritative)
+            try
+            {
+                if (!File.Exists(filePath)) return null;
+                if (new FileInfo(filePath).Length > 64 * 1024) return null;
+                string txt = File.ReadAllText(filePath, Encoding.UTF8);
+                Match m = Regex.Match(txt, "require\\(\\s*[\"']([^\"']+)[\"']\\s*\\)");
+                if (!m.Success) return null;
+                string raw = m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"");
+                return raw;
+            }
+            catch { return null; }
+        }
+
+        private static bool IsOurChainLoaderOrBundle(string targetPath)
+        {
+            if (string.IsNullOrEmpty(targetPath)) return false;
+            return targetPath.IndexOf("chain-loader.js", StringComparison.OrdinalIgnoreCase) >= 0
+                || targetPath.IndexOf("DiscordP2P\\bundles", StringComparison.OrdinalIgnoreCase) >= 0
+                || targetPath.IndexOf("DiscordP2P\\vencord-dist", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static string ReadSavedAddonTarget(string localAppData)
+        {
+            try
+            {
+                string cfgPath = GetAddonTargetConfigPath(localAppData);
+                if (!File.Exists(cfgPath)) return null;
+                string raw = File.ReadAllText(cfgPath, Encoding.UTF8).TrimStart('\uFEFF');
+                Match m = Regex.Match(raw, "\"targetPatcher\"\\s*:\\s*\"([^\"]+)\"");
+                if (!m.Success) return null;
+                return m.Groups[1].Value.Replace("\\\\", "\\");
+            }
+            catch { return null; }
+        }
+
+        private static void SaveAddonTarget(string localAppData, string targetPatcher, string modType)
+        {
+            string cfgPath = GetAddonTargetConfigPath(localAppData);
+            Directory.CreateDirectory(Path.GetDirectoryName(cfgPath));
+            string escaped = targetPatcher.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            string json = "{\n  \"targetPatcher\": \"" + escaped + "\",\n  \"modType\": \"" + modType + "\"\n}\n";
+            File.WriteAllText(cfgPath, json, Utf8NoBom);
+        }
+
+        private static string DetectExistingPatcherPath(string localAppData, string appData)
+        {
+            // 1. Inspect currently injected Discord resources\app\index.js and resources\app.asar
             var installs = FindDiscordInstalls(localAppData);
             foreach (var inst in installs)
             {
-                string active = InspectShimModType(inst.ResourcesDir);
-                if (active != null) return active;
+                string[] shims = { Path.Combine(inst.ResourcesDir, "app", "index.js"), Path.Combine(inst.ResourcesDir, "app.asar") };
+                foreach (string s in shims)
+                {
+                    string target = ExtractRequireTargetFromShim(s);
+                    if (!string.IsNullOrEmpty(target) && !IsOurChainLoaderOrBundle(target) && File.Exists(target))
+                    {
+                        return target;
+                    }
+                }
             }
 
-            // 2. Fallback: check existing settings folders in %APPDATA%
-            bool hasEquicordSettings = File.Exists(Path.Combine(appData, "Equicord", "settings", "settings.json"))
-                                       || Directory.Exists(Path.Combine(appData, "Equicord"));
-            bool hasVencordSettings = File.Exists(Path.Combine(appData, "Vencord", "settings", "settings.json"))
-                                      || Directory.Exists(Path.Combine(appData, "Vencord"));
+            // 2. If our chain-loader was already installed previously, reuse the saved original target!
+            string saved = ReadSavedAddonTarget(localAppData);
+            if (!string.IsNullOrEmpty(saved) && !IsOurChainLoaderOrBundle(saved) && File.Exists(saved))
+            {
+                return saved;
+            }
 
-            if (hasEquicordSettings && !hasVencordSettings) return "equicord";
-            if (hasVencordSettings) return "vencord";
-            if (hasEquicordSettings) return "equicord";
+            // 3. Fallback: standard official Equicord / Vencord install locations
+            string[] defaults = {
+                Path.Combine(appData, "Equicord", "dist", "desktop", "patcher.js"),
+                Path.Combine(appData, "Equicord", "dist", "patcher.js"),
+                Path.Combine(appData, "Vencord", "dist", "patcher.js")
+            };
+            foreach (string d in defaults)
+            {
+                if (File.Exists(d)) return d;
+            }
+
             return null;
-        }
-
-        private static bool ResolveModeBundle(string requestedMode, string bundlesRoot, string localAppData, string appData, out string distDir, out string settingsFolder)
-        {
-            distDir = null;
-            settingsFolder = "Vencord";
-            string mode = (requestedMode ?? "vencord").Trim().ToLowerInvariant();
-
-            if (mode == "existing")
-            {
-                string detected = DetectExistingClientMod(localAppData, appData);
-                if (detected == "equicord")
-                {
-                    mode = "equicord";
-                    Log("Auto-detectado Equicord instalado -> se añadirá DiscordP2P manteniendo tus plugins y ajustes de Equicord.");
-                }
-                else if (detected == "vencord")
-                {
-                    mode = "vencord";
-                    Log("Auto-detectado Vencord instalado -> se añadirá DiscordP2P manteniendo tus plugins y ajustes de Vencord.");
-                }
-                else
-                {
-                    // Fallback gracefully to Vencord if neither was previously installed
-                    mode = "vencord";
-                    Log("No se detectó Vencord ni Equicord previo -> aplicando Vencord + DiscordP2P.");
-                }
-            }
-
-            if (mode == "equicord")
-            {
-                distDir = Path.Combine(bundlesRoot, "equicord-dist");
-                settingsFolder = "Equicord";
-                SaveActiveMode(localAppData, "equicord");
-                return true;
-            }
-            if (mode == "minimal")
-            {
-                distDir = Path.Combine(bundlesRoot, "minimal-dist");
-                settingsFolder = "Vencord";
-                SaveActiveMode(localAppData, "minimal");
-                return true;
-            }
-            if (mode == "vencord")
-            {
-                distDir = Path.Combine(bundlesRoot, "vencord-dist");
-                settingsFolder = "Vencord";
-                SaveActiveMode(localAppData, "vencord");
-                return true;
-            }
-
-            return false;
         }
 
         private static int RunInjectByMode(string requestedMode, string bundlesRoot, string localAppData, string appData, bool isTest, bool forceCanonical)
         {
-            string distDir, settingsFolder;
-            if (!ResolveModeBundle(requestedMode, bundlesRoot, localAppData, appData, out distDir, out settingsFolder))
+            string mode = (requestedMode ?? "vencord").Trim().ToLowerInvariant();
+
+            if (mode == "existing")
             {
-                Log("Modo desconocido: " + requestedMode);
-                return 4;
+                return RunInjectAddonChainLoader(bundlesRoot, localAppData, appData, isTest, forceCanonical);
             }
-            return RunInject(distDir, settingsFolder, localAppData, appData, isTest, forceCanonical);
+            if (mode == "equicord")
+            {
+                SaveActiveMode(localAppData, "equicord");
+                try { File.Delete(GetAddonTargetConfigPath(localAppData)); } catch { }
+                return RunInjectFullBundle(Path.Combine(bundlesRoot, "equicord-dist"), "Equicord", localAppData, appData, isTest, forceCanonical, disableAutoUpdate: true);
+            }
+            if (mode == "minimal")
+            {
+                SaveActiveMode(localAppData, "minimal");
+                try { File.Delete(GetAddonTargetConfigPath(localAppData)); } catch { }
+                return RunInjectFullBundle(Path.Combine(bundlesRoot, "minimal-dist"), "Vencord", localAppData, appData, isTest, forceCanonical, disableAutoUpdate: true);
+            }
+            if (mode == "vencord")
+            {
+                SaveActiveMode(localAppData, "vencord");
+                try { File.Delete(GetAddonTargetConfigPath(localAppData)); } catch { }
+                return RunInjectFullBundle(Path.Combine(bundlesRoot, "vencord-dist"), "Vencord", localAppData, appData, isTest, forceCanonical, disableAutoUpdate: true);
+            }
+
+            Log("Modo desconocido: " + requestedMode);
+            return 4;
+        }
+
+        private static int RunInjectAddonChainLoader(string bundlesRoot, string localAppData, string appData, bool isTest, bool forceCanonical)
+        {
+            string addonDir = Path.GetFullPath(Path.Combine(bundlesRoot, "addon-dist"));
+            string chainLoaderJs = Path.Combine(addonDir, "chain-loader.js");
+            string[] req = { "chain-loader.js", "addon-native.cjs", "addon-renderer.js" };
+            foreach (string f in req)
+            {
+                if (!File.Exists(Path.Combine(addonDir, f)))
+                    throw new FileNotFoundException("Falta archivo del Add-on Chain-Loader: " + Path.Combine(addonDir, f));
+            }
+
+            string existingTarget = DetectExistingPatcherPath(localAppData, appData);
+            if (string.IsNullOrEmpty(existingTarget))
+            {
+                Log("No se detectó Vencord ni Equicord previamente instalado en este PC.");
+                return 5;
+            }
+
+            string settingsFolder = GuessSettingsFolderFromPath(existingTarget);
+            string modType = settingsFolder.ToLowerInvariant();
+            SaveAddonTarget(localAppData, existingTarget, modType);
+            SaveActiveMode(localAppData, "existing");
+            Log("Add-on Chain-Loader encadenado sobre " + settingsFolder + " original intacto: " + existingTarget);
+
+            var installs = FindDiscordInstalls(localAppData);
+            if (installs.Count == 0)
+            {
+                Log("No se encontró ninguna instalación de Discord en: " + localAppData);
+                return 3;
+            }
+
+            foreach (var inst in installs)
+            {
+                PatchOneInstall(inst, chainLoaderJs, isTest, forceCanonical);
+            }
+
+            // IMPORTANT: Do NOT disable autoUpdate in Mode 3! Let user's Vencord/Equicord keep updating normally!
+            EnsureDiscordP2PEnabledInSettings(appData, settingsFolder, disableAutoUpdate: false);
+            Log("Add-on DiscordP2P añadido sin sustituir " + settingsFolder + " (autoUpdate preservado).");
+            return 0;
         }
 
         private static int[] ParseVersionParts(string appDirName)
@@ -401,14 +447,8 @@ namespace DiscordP2PHelper
         private static void SafeDeleteDirectory(string dir)
         {
             if (!Directory.Exists(dir)) return;
-            try
-            {
-                Directory.Delete(dir, true);
-            }
-            catch (Exception ex)
-            {
-                Log("Aviso al eliminar carpeta " + dir + ": " + ex.Message);
-            }
+            try { Directory.Delete(dir, true); }
+            catch (Exception ex) { Log("Aviso al eliminar carpeta " + dir + ": " + ex.Message); }
         }
 
         private static bool IsRealDiscordAsar(string path)
@@ -418,7 +458,7 @@ namespace DiscordP2PHelper
             catch { return false; }
         }
 
-        private static void PatchOneInstall(DiscordInstall inst, string patcherJs, bool isTest, bool forceCanonical)
+        private static void PatchOneInstall(DiscordInstall inst, string entryJsPath, bool isTest, bool forceCanonical)
         {
             string resDir = inst.ResourcesDir;
             string appDir = Path.Combine(resDir, "app");
@@ -437,8 +477,8 @@ namespace DiscordP2PHelper
             if (!File.Exists(origAsar) && running)
             {
                 SafeDeleteDirectory(appDir);
-                WriteAppFolderShim(appDir, patcherJs);
-                Log("Inyectado en caliente (resources\\app) para " + inst.Flavor + " en: " + resDir + " (se activará en el próximo reinicio)");
+                WriteAppFolderShim(appDir, entryJsPath);
+                Log("Inyectado en caliente (resources\\app) para " + inst.Flavor + " en: " + resDir);
                 return;
             }
 
@@ -446,17 +486,9 @@ namespace DiscordP2PHelper
 
             try
             {
-                if (Directory.Exists(appAsar))
-                {
-                    Directory.Delete(appAsar, true);
-                }
-
-                if (!File.Exists(origAsar) && IsRealDiscordAsar(appAsar))
-                {
-                    File.Move(appAsar, origAsar);
-                }
-
-                WriteVencordShimAsar(appAsar, patcherJs);
+                if (Directory.Exists(appAsar)) Directory.Delete(appAsar, true);
+                if (!File.Exists(origAsar) && IsRealDiscordAsar(appAsar)) File.Move(appAsar, origAsar);
+                WriteVencordShimAsar(appAsar, entryJsPath);
                 Log("Inyectado canónicamente (app.asar + _app.asar) para " + inst.Flavor + " en: " + resDir);
             }
             catch (IOException ioEx)
@@ -464,25 +496,25 @@ namespace DiscordP2PHelper
                 Log("Archivo bloqueado por " + inst.Flavor + " (" + ioEx.Message + ").");
                 if (!File.Exists(origAsar))
                 {
-                    WriteAppFolderShim(appDir, patcherJs);
+                    WriteAppFolderShim(appDir, entryJsPath);
                     Log("Fallback aplicado (resources\\app) en: " + resDir);
                     return;
                 }
 
                 if (!isTest)
                 {
-                    Log("Cerrando " + inst.Flavor + " para reemplazar inyección previa...");
+                    Log("Cerrando " + inst.Flavor + " para actualizar el parche...");
                     KillProcesses(new[] { inst.Flavor });
                     Thread.Sleep(1400);
                 }
                 SafeDeleteDirectory(appDir);
                 if (Directory.Exists(appAsar)) Directory.Delete(appAsar, true);
-                WriteVencordShimAsar(appAsar, patcherJs);
-                Log("Reemplazada inyección previa en: " + resDir);
+                WriteVencordShimAsar(appAsar, entryJsPath);
+                Log("Actualizado parche en: " + resDir);
             }
         }
 
-        private static void EnsureDiscordP2PEnabledInSettings(string appData, string modFolderName)
+        private static void EnsureDiscordP2PEnabledInSettings(string appData, string modFolderName, bool disableAutoUpdate)
         {
             string settingsDir = Path.Combine(appData, modFolderName, "settings");
             string settingsPath = Path.Combine(settingsDir, "settings.json");
@@ -490,7 +522,8 @@ namespace DiscordP2PHelper
 
             if (!File.Exists(settingsPath))
             {
-                string fresh = "{\n  \"autoUpdate\": false,\n  \"autoUpdateNotification\": false,\n  \"plugins\": {\n    \"DiscordP2P\": {\n      \"enabled\": true\n    }\n  }\n}\n";
+                string autoVal = disableAutoUpdate ? "false" : "true";
+                string fresh = "{\n  \"autoUpdate\": " + autoVal + ",\n  \"autoUpdateNotification\": " + autoVal + ",\n  \"plugins\": {\n    \"DiscordP2P\": {\n      \"enabled\": true\n    }\n  }\n}\n";
                 File.WriteAllText(settingsPath, fresh, Utf8NoBom);
                 Log("Creado " + modFolderName + "/settings/settings.json (UTF-8 sin BOM) con DiscordP2P habilitado.");
                 return;
@@ -499,13 +532,14 @@ namespace DiscordP2PHelper
             string raw = File.ReadAllText(settingsPath, Encoding.UTF8).TrimStart('\uFEFF').Trim();
             if (string.IsNullOrEmpty(raw) || !raw.StartsWith("{"))
             {
-                string fresh = "{\n  \"autoUpdate\": false,\n  \"autoUpdateNotification\": false,\n  \"plugins\": {\n    \"DiscordP2P\": {\n      \"enabled\": true\n    }\n  }\n}\n";
+                string autoVal = disableAutoUpdate ? "false" : "true";
+                string fresh = "{\n  \"autoUpdate\": " + autoVal + ",\n  \"autoUpdateNotification\": " + autoVal + ",\n  \"plugins\": {\n    \"DiscordP2P\": {\n      \"enabled\": true\n    }\n  }\n}\n";
                 File.WriteAllText(settingsPath, fresh, Utf8NoBom);
                 Log("Regenerado " + modFolderName + "/settings/settings.json con DiscordP2P habilitado.");
                 return;
             }
 
-            if (Regex.IsMatch(raw, "\"autoUpdate\"\\s*:\\s*true"))
+            if (disableAutoUpdate && Regex.IsMatch(raw, "\"autoUpdate\"\\s*:\\s*true"))
             {
                 raw = Regex.Replace(raw, "(\"autoUpdate\"\\s*:\\s*)true", "${1}false");
             }
@@ -558,10 +592,10 @@ namespace DiscordP2PHelper
             }
 
             File.WriteAllText(settingsPath, raw + "\n", Utf8NoBom);
-            Log("Actualizado " + modFolderName + "/settings/settings.json (UTF-8 sin BOM): DiscordP2P enabled=true, autoUpdate=false.");
+            Log("Actualizado " + modFolderName + "/settings/settings.json (UTF-8 sin BOM): DiscordP2P enabled=true" + (disableAutoUpdate ? ", autoUpdate=false." : " (autoUpdate preservado)."));
         }
 
-        private static int RunInject(string distDir, string settingsFolder, string localAppData, string appData, bool isTest, bool forceCanonical)
+        private static int RunInjectFullBundle(string distDir, string settingsFolder, string localAppData, string appData, bool isTest, bool forceCanonical, bool disableAutoUpdate)
         {
             string fullDist = Path.GetFullPath(distDir);
             ValidateDistBundle(fullDist);
@@ -579,12 +613,12 @@ namespace DiscordP2PHelper
                 PatchOneInstall(inst, patcherJs, isTest, forceCanonical);
             }
 
-            EnsureDiscordP2PEnabledInSettings(appData, settingsFolder);
+            EnsureDiscordP2PEnabledInSettings(appData, settingsFolder, disableAutoUpdate);
             Log("Inyección completada en " + installs.Count + " instalación(es) de Discord (" + settingsFolder + ").");
             return 0;
         }
 
-        private static int RunRestartDiscord(string distDir, string settingsFolder, string localAppData, string appData, bool isTest)
+        private static int RunRestartDiscord(Func<int> injectAction, string localAppData, bool isTest)
         {
             var installs = FindDiscordInstalls(localAppData);
             var runningFlavors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -600,7 +634,7 @@ namespace DiscordP2PHelper
                 Thread.Sleep(1500);
             }
 
-            int injectResult = RunInject(distDir, settingsFolder, localAppData, appData, isTest, forceCanonical: true);
+            int injectResult = injectAction();
 
             if (!isTest)
             {
@@ -648,6 +682,12 @@ namespace DiscordP2PHelper
                 Thread.Sleep(1000);
             }
 
+            // If user was on Mode 3 (Add-on Chain-Loader), restore their original Vencord/Equicord shim cleanly!
+            string originalModPatcher = ReadSavedAddonTarget(localAppData);
+            bool restoreOriginalMod = !string.IsNullOrEmpty(originalModPatcher)
+                                      && !IsOurChainLoaderOrBundle(originalModPatcher)
+                                      && File.Exists(originalModPatcher);
+
             foreach (var inst in installs)
             {
                 string resDir = inst.ResourcesDir;
@@ -662,6 +702,20 @@ namespace DiscordP2PHelper
                     Log("Eliminada inyección resources\\app en: " + resDir);
                 }
 
+                if (restoreOriginalMod && FileReferencesDiscordP2P(appAsar))
+                {
+                    try
+                    {
+                        WriteVencordShimAsar(appAsar, originalModPatcher);
+                        Log("Restaurado Vencord/Equicord original intacto en: " + resDir + " -> " + originalModPatcher);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log("Error al restaurar Vencord/Equicord original: " + ex.Message);
+                    }
+                    continue;
+                }
+
                 if (File.Exists(origAsar) && FileReferencesDiscordP2P(appAsar))
                 {
                     try
@@ -669,7 +723,7 @@ namespace DiscordP2PHelper
                         if (File.Exists(appAsar)) File.Delete(appAsar);
                         else if (Directory.Exists(appAsar)) Directory.Delete(appAsar, true);
                         File.Move(origAsar, appAsar);
-                        Log("Restaurado app.asar original en: " + resDir);
+                        Log("Restaurado app.asar original de Discord en: " + resDir);
                     }
                     catch (Exception ex)
                     {

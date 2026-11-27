@@ -6,7 +6,7 @@ import * as path from "node:path";
 
 import { downloadWithRedirects } from "./nativeUtils";
 
-export const APP_VERSION = "2.2.0";
+export const APP_VERSION = "2.3.0";
 export const GITHUB_REPO = "MVP-Savyn/DiscordP2P";
 export const PROJECT_WEB_URL = "https://mvp-savyn.github.io/DiscordP2P/";
 export const DEFAULT_INSTALLER_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/DiscordP2P-Installer.exe`;

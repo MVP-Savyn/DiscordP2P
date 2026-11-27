@@ -2,12 +2,12 @@
 ; 5-Mode Self-Contained Offline Installer (GPL-3.0):
 ;   1. Vencord + DiscordP2P
 ;   2. Equicord + DiscordP2P
-;   3. Solo el plugin (auto-detecta Vencord o Equicord ya instalado, manteniendo tus plugins y ajustes)
+;   3. Solo el plugin Add-on (se añade a tu Vencord o Equicord SIN sustituirlo y sobrevive a sus updates!)
 ;   4. Parche mínimo en Discord (únicamente DiscordP2P, sin plugins extra)
 ;   5. App Independiente en 2º plano (Sin parchear Discord — System Tray Rust 3,4 MB)
 
 #define MyAppName "DiscordP2P"
-#define MyAppVersion "2.2.0"
+#define MyAppVersion "2.3.0"
 #define MyAppPublisher "MVP-Savyn"
 #define MyAppURL "https://mvp-savyn.github.io/DiscordP2P/"
 #define MyAppExeName "DiscordP2P-Standalone.exe"
@@ -45,23 +45,23 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 spanish.WelcomeLabel1=Bienvenido al instalador de DiscordP2P {#MyAppVersion}
-spanish.WelcomeLabel2=Envía archivos sin límite de peso por Discord con reproductor de cine integrado, Watch Together y Rich Presence.%n%nPodrás elegir entre 5 modos de instalación:%n1. Instalar con Vencord + DiscordP2P%n2. Instalar con Equicord + DiscordP2P%n3. Solo el plugin (sobre tu Vencord o Equicord ya instalado)%n4. Parche mínimo en Discord (únicamente DiscordP2P)%n5. Sin parchear Discord (App en 2º plano · System Tray, 100%% ToS Safe)%n%nIncluye componentes de código abierto de Vencord y Equicord bajo licencia GNU GPL v3.0.
+spanish.WelcomeLabel2=Envía archivos sin límite de peso por Discord con reproductor de cine integrado, Watch Together y Rich Presence.%n%nPodrás elegir entre 5 modos de instalación:%n1. Instalar con Vencord + DiscordP2P%n2. Instalar con Equicord + DiscordP2P%n3. Solo el plugin Add-on (añade DiscordP2P a tu Vencord/Equicord SIN sustituirlo y sobrevive a sus actualizaciones)%n4. Parche mínimo en Discord (únicamente DiscordP2P)%n5. Sin parchear Discord (App en 2º plano · System Tray, 100%% ToS Safe)%n%nSoftware libre bajo licencia GNU GPL v3.0.
 spanish.SelectComponentsLabel2=Elige el modo de instalación de DiscordP2P (puedes elegir un perfil arriba o marcar las opciones):
 
 [Types]
 Name: "vencord"; Description: "1. Con Vencord (instala Vencord + DiscordP2P)"
 Name: "equicord"; Description: "2. Con Equicord (instala Equicord + DiscordP2P)"
-Name: "existing"; Description: "3. Solo el plugin (añadir a mi Vencord o Equicord ya instalado)"
+Name: "existing"; Description: "3. Solo el plugin Add-on (se añade a tu Vencord o Equicord sin sustituirlo)"
 Name: "minimal"; Description: "4. Parche mínimo en Discord (únicamente DiscordP2P, sin otros plugins)"
 Name: "standalone"; Description: "5. Sin parchear Discord — App en 2º plano (System Tray · 100% ToS Safe)"
 Name: "custom"; Description: "Personalizada (combinar parche de Discord + App en System Tray)"; Flags: iscustom
 
 [Components]
-; Mutually exclusive Discord patch group (only one runtime can patch Discord app.asar at a time)
-Name: "discordpatch"; Description: "Integración dentro de Discord (elige 1 modo de parche)"; Types: vencord equicord existing minimal
+; Mutually exclusive Discord patch group
+Name: "discordpatch"; Description: "Integración dentro de Discord (elige 1 modo)"; Types: vencord equicord existing minimal
 Name: "discordpatch\vencord"; Description: "Instalar Vencord + DiscordP2P"; Types: vencord; Flags: exclusive
 Name: "discordpatch\equicord"; Description: "Instalar Equicord + DiscordP2P"; Types: equicord; Flags: exclusive
-Name: "discordpatch\existing"; Description: "Solo el plugin (auto-detecta tu Vencord o Equicord ya instalado y conserva tus plugins)"; Types: existing; Flags: exclusive
+Name: "discordpatch\existing"; Description: "Solo el plugin Add-on (conserva tu Vencord/Equicord intacto, tus userplugins y sus updates)"; Types: existing; Flags: exclusive
 Name: "discordpatch\minimal"; Description: "Parche mínimo solo con DiscordP2P (sin el catálogo de plugins extra)"; Types: minimal; Flags: exclusive
 
 ; Independent System Tray Rust app (no Discord patch)
@@ -80,11 +80,14 @@ Source: "..\release-out\DiscordP2P-VencordHelper.exe"; DestDir: "{app}"; Flags: 
 ; Mode 5: Standalone Rust binary (Sin parchear Discord)
 Source: "..\release-out\DiscordP2P-Standalone.exe"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
 
-; Mode 1 (& Mode 3 auto-detect fallback): Vencord + DiscordP2P bundle
-Source: "..\release-out\bundles\vencord-dist\*"; DestDir: "{app}\bundles\vencord-dist"; Components: discordpatch\vencord discordpatch\existing; Flags: ignoreversion recursesubdirs
+; Mode 1: Vencord + DiscordP2P bundle
+Source: "..\release-out\bundles\vencord-dist\*"; DestDir: "{app}\bundles\vencord-dist"; Components: discordpatch\vencord; Flags: ignoreversion recursesubdirs
 
-; Mode 2 (& Mode 3 auto-detect for Equicord): Equicord + DiscordP2P bundle
-Source: "..\release-out\bundles\equicord-dist\*"; DestDir: "{app}\bundles\equicord-dist"; Components: discordpatch\equicord discordpatch\existing; Flags: ignoreversion recursesubdirs
+; Mode 2: Equicord + DiscordP2P bundle
+Source: "..\release-out\bundles\equicord-dist\*"; DestDir: "{app}\bundles\equicord-dist"; Components: discordpatch\equicord; Flags: ignoreversion recursesubdirs
+
+; Mode 3: Non-destructive Add-on Chain-Loader (loads on top of existing Vencord or Equicord!)
+Source: "..\release-out\bundles\addon-dist\*"; DestDir: "{app}\bundles\addon-dist"; Components: discordpatch\existing; Flags: ignoreversion recursesubdirs
 
 ; Mode 4: Minimal DiscordP2P-only bundle
 Source: "..\release-out\bundles\minimal-dist\*"; DestDir: "{app}\bundles\minimal-dist"; Components: discordpatch\minimal; Flags: ignoreversion recursesubdirs
@@ -103,15 +106,13 @@ Root: HKCU; Subkey: "Software\Classes\*\shell\DiscordP2P\command"; ValueType: st
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DiscordP2P"; ValueData: """{app}\{#MyAppExeName}"" --silent"; Components: standalone; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
-; 1) Apply chosen Discord patch immediately (works even while Discord is open!)
+; 1) Apply chosen Discord integration immediately
 Filename: "{app}\DiscordP2P-VencordHelper.exe"; Parameters: "--inject-mode vencord ""{app}\bundles"""; Components: discordpatch\vencord; StatusMsg: "Instalando Vencord + DiscordP2P en Discord..."; Flags: runhidden waituntilterminated
 Filename: "{app}\DiscordP2P-VencordHelper.exe"; Parameters: "--inject-mode equicord ""{app}\bundles"""; Components: discordpatch\equicord; StatusMsg: "Instalando Equicord + DiscordP2P en Discord..."; Flags: runhidden waituntilterminated
-Filename: "{app}\DiscordP2P-VencordHelper.exe"; Parameters: "--inject-mode existing ""{app}\bundles"""; Components: discordpatch\existing; StatusMsg: "Detectando Vencord/Equicord y añadiendo DiscordP2P..."; Flags: runhidden waituntilterminated
+Filename: "{app}\DiscordP2P-VencordHelper.exe"; Parameters: "--inject-mode existing ""{app}\bundles"""; Components: discordpatch\existing; StatusMsg: "Encadenando Add-on DiscordP2P sobre tu Vencord/Equicord sin sustituirlo..."; Flags: runhidden waituntilterminated
 Filename: "{app}\DiscordP2P-VencordHelper.exe"; Parameters: "--inject-mode minimal ""{app}\bundles"""; Components: discordpatch\minimal; StatusMsg: "Aplicando parche mínimo de DiscordP2P en Discord..."; Flags: runhidden waituntilterminated
 
-; 2) Finish page checkboxes:
-;    - Restart Discord now (upgrades live patch to canonical app.asar + _app.asar & relaunches Discord)
-;    - If unchecked, DiscordP2P activates automatically on the next Discord restart!
+; 2) Finish page checkboxes
 Filename: "{app}\DiscordP2P-VencordHelper.exe"; Parameters: "--restart-discord-auto ""{app}\bundles"""; Description: "Reiniciar Discord ahora para activar DiscordP2P (si lo desmarcas, se activará en el próximo reinicio)"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: postinstall runhidden nowait
 
 Filename: "{app}\{#MyAppExeName}"; Description: "Iniciar DiscordP2P en segundo plano ahora (icono junto al reloj)"; Components: standalone; Flags: postinstall nowait skipifsilent
@@ -125,6 +126,7 @@ Type: filesandordirs; Name: "{app}\bundles"
 Type: filesandordirs; Name: "{app}\vencord-dist"
 Type: files; Name: "{app}\vencord-install.log"
 Type: files; Name: "{app}\active-mode.txt"
+Type: files; Name: "{app}\addon-target.json"
 Type: dirifempty; Name: "{app}"
 
 [Code]
