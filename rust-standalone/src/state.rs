@@ -8,7 +8,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.1.0";
 pub const UI_PORT: u16 = 17842;
 pub const RPC_BRIDGE_PORT: u16 = 6489;
 pub const GITHUB_REPO: &str = "MVP-Savyn/DiscordP2P";
