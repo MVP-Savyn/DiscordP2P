@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DiscordP2P // Envía Archivos Sin Límite y Cine Watch Together en Discord</title>
+  <meta name="description" content="Plugin de Vencord 100% gratuito (0 €): supera el límite de 10 MB de Discord con Cloudflare Tunnel, reproductor web estilo mpv sin pérdida, Watch Together! y Rich Presence con TMDb." />
+  <meta property="og:title" content="DiscordP2P // Streaming P2P & Watch Together para Discord" />
+  <meta property="og:description" content="Arrastra archivos gigantes en Discord, compártelos ocultando tu IP con Cloudflare Tunnel y míralos en grupo en un reproductor estilo mpv." />
+  <meta property="og:type" content="website" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="cyber">
+  <!-- Fondo animado interactivo (Canvas de nodos P2P + iluminación ambiental) -->
+  <div class="bg-canvas-wrap active" id="bgCanvasWrap" aria-hidden="true">
+    <canvas id="bgCanvas"></canvas>
+    <div class="bg-canvas-overlay"></div>
+  </div>
+
+  <div class="ambient-light light-top-left" aria-hidden="true"></div>
+  <div class="ambient-light light-mid-right" aria-hidden="true"></div>
+  <div class="ambient-light light-bottom-center" aria-hidden="true"></div>
+
+  <!-- NAVEGACIÓN STICKY -->
+  <nav class="top-nav">
+    <div class="nav-left">
+      <a href="https://github.com/MVP-Savyn" target="_blank" rel="noopener" class="nav-pill" title="Perfil de GitHub de MVP-Savyn">
+        <img src="https://github.com/MVP-Savyn.png" alt="MVP-Savyn" class="avatar-img" onerror="this.style.display='none'" />
+        <span>MVP-Savyn</span>
+      </a>
+      <a href="#sec-install" class="nav-pill nav-pill-ghost">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>Instalación</span>
+      </a>
+      <a href="#sec-architecture" class="nav-pill nav-pill-ghost">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+        <span>Arquitectura</span>
+      </a>
+    </div>
+
+    <div class="nav-right">
+      <div class="anim-widget">
+        <button type="button" class="btn-animar active" id="btnAnimar" title="Activar / Desactivar fondo animado">
+          <span>Fondo</span>
+        </button>
+        <div class="circles-tray open" id="circlesTray" role="group" aria-label="Selector de ambiente">
+          <button type="button" class="circle-btn active" data-theme="cyber" title="Ambiente Ciber P2P"></button>
+          <button type="button" class="circle-btn" data-theme="cinema" title="Ambiente Cine Ámbar"></button>
+          <button type="button" class="circle-btn" data-theme="discord" title="Ambiente Discord Blurple"></button>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <!-- ÍNDICE LATERAL FLOTANTE (Estilo HollowDrive) -->
+  <aside class="side-index-nav" id="sideIndexNav" aria-label="Índice de secciones">
+    <a href="#sec-hero" class="side-index-dot active">
+      <span class="side-dot-label">Inicio</span>
+      <span class="side-dot-bar"></span>
+    </a>
+    <a href="#sec-player-demo" class="side-index-dot">
+      <span class="side-dot-label">Reproductor mpv</span>
+      <span class="side-dot-bar"></span>
+    </a>
+    <a href="#sec-pillars" class="side-index-dot">
+      <span class="side-dot-label">Capacidades</span>
+      <span class="side-dot-bar"></span>
+    </a>
+    <a href="#sec-rpc-demo" class="side-index-dot">
+      <span class="side-dot-label">Rich Presence</span>
+      <span class="side-dot-bar"></span>
+    </a>
+    <a href="#sec-architecture" class="side-index-dot">
+      <span class="side-dot-label">Cómo funciona</span>
+      <span class="side-dot-bar"></span>
+    </a>
+    <a href="#sec-install" class="side-index-dot">
+      <span class="side-dot-label">Instalación</span>
+      <span class="side-dot-bar"></span>
+    </a>
+  </aside>
+
+  <main class="container">
+    <!-- HERO -->
+    <section class="hero" id="sec-hero">
+      <div class="hero-brand-block">
+        <div class="brand-logo-mark" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2Zm4.7 10.7a1 1 0 0 1-1.4 0L13 10.4V17a1 1 0 0 1-2 0v-6.6l-2.3 2.3a1 1 0 0 1-1.4-1.4l4-4a1 1 0 0 1 1.4 0l4 4a1 1 0 0 1 0 1.4Z"/>
+          </svg>
+        </div>
+        <span class="brand-wordmark">DiscordP2P</span>
+        <span class="brand-badge">VENCORD PLUGIN</span>
+      </div>
+
+      <h1>
+        Rompe el límite de 10 MB.<br />
+        <span class="gradient-text">Cine P2P directo desde tu PC.</span>
+      </h1>
+
+      <p class="hero-lead">
+        Arrastra películas, ISOs o archivos de varios gigas directamente al chat de <strong>Discord</strong>.
+        Compártelos en segundos sin pagar servidores (<strong>0 €</strong>), ocultando tu IP detrás de
+        <strong>Cloudflare Tunnel</strong> y reprodúcelos en grupo con <strong>Watch Together!</strong>
+      </p>
+
+      <!-- CTA CON CASCADA DE ACCESO RÁPIDO -->
+      <div class="hero-cta-row">
+        <div class="cascade-cta">
+          <a href="#sec-install" class="main-cta-btn">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+            <span>Instalar en Vencord</span>
+          </a>
+          <div class="cascade-sub cascade-sub-1">
+            <span>Windows · Linux · macOS</span>
+            <span class="tag-mini">0 € Gratis</span>
+          </div>
+          <div class="cascade-sub cascade-sub-2">
+            <span>Sin cuenta · Sin tarjeta · Open Source</span>
+          </div>
+        </div>
+
+        <a href="#sec-player-demo" class="secondary-cta-btn">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7-11-7Z"/></svg>
+          <span>Probar Reproductor Interactivo</span>
+        </a>
+
+        <a href="https://github.com/MVP-Savyn/DiscordP2P" target="_blank" rel="noopener" class="ghost-cta-btn">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5A11.5 11.5 0 0 0 .5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.27 5.68.41.36.78 1.07.78 2.15v3.19c0 .31.21.68.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+
+      <!-- MÉTRICAS DESTACADAS -->
+      <div class="hero-stats-strip">
+        <div class="hero-stat">
+          <span class="hero-stat-num">∞ GB</span>
+          <span class="hero-stat-lbl">Sin límite de tamaño</span>
+        </div>
+        <div class="hero-stat">
+          <span class="hero-stat-num">0 €</span>
+          <span class="hero-stat-lbl">Sin servidores ni Nitro</span>
+        </div>
+        <div class="hero-stat">
+          <span class="hero-stat-num">1:1</span>
+          <span class="hero-stat-lbl">Calidad original (-c:v copy)</span>
+        </div>
+        <div class="hero-stat">
+          <span class="hero-stat-num">IP 0%</span>
+          <span class="hero-stat-lbl">Protegida tras Cloudflare</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- DEMO INTERACTIVA DEL REPRODUCTOR MPV MODERN OSC -->
+    <section class="demo-section" id="sec-player-demo">
+      <div class="section-header-block">
+        <div class="section-badge-tag">SIMULADOR INTERACTIVO EN VIVO</div>
+        <h2>Reproductor Web estilo <span class="highlight">mpv Modern OSC</span></h2>
+        <div class="section-title-line"></div>
+        <p class="section-intro-text">
+          Prueba los controles reales del reproductor integrado: cambia pistas de audio/subtítulos, abre el modo <strong>Sync</strong> minimalista arriba, alterna el <strong>modo de pantalla</strong> o inspecciona las <strong>estadísticas de red</strong>.
+        </p>
+      </div>
+
+      <div class="player-showcase-shell">
+        <div class="mock-stage" id="mockStage">
+          <!-- Escena cinematográfica animada CSS -->
+          <div class="mock-cinema-frame" id="mockCinemaFrame">
+            <div class="cinema-stars"></div>
+            <div class="cinema-horizon"></div>
+            <div class="cinema-grid-floor"></div>
+            <div class="cinema-badge-corner" id="mockAspectBadge">Original (16:9)</div>
+            <div class="cinema-letterbox top"></div>
+            <div class="cinema-letterbox bottom"></div>
+          </div>
+
+          <!-- OSD -->
+          <div class="mock-osd" id="mockOsd"></div>
+
+          <!-- Barra superior Sync (oculta todo lo demás en modo sync) -->
+          <div class="mock-sync-bar" id="mockSyncBar">
+            <button type="button" class="mock-sync-step" id="mockSyncMinus" title="Mantén pulsado para acelerar">−</button>
+            <button type="button" class="mock-sync-val" id="mockSyncVal" title="Restablecer a 0.0s">0.0s</button>
+            <button type="button" class="mock-sync-step" id="mockSyncPlus" title="Mantén pulsado para acelerar">+</button>
+            <button type="button" class="mock-sync-done" id="mockSyncDone" title="Cerrar modo sincronía">✕</button>
+          </div>
+
+          <!-- Botón descargar arriba derecha -->
+          <div class="mock-top-actions">
+            <button type="button" class="mock-icon-btn" id="mockDownloadBtn" title="Descargar archivo original">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v14"/><path d="m6 12 6 6 6-6"/></svg>
+            </button>
+          </div>
+
+          <!-- Subtítulo simulado -->
+          <div class="mock-sub-overlay" id="mockSubOverlay">
+            "Cada persona sincroniza solo el minuto.<br />Tu audio y tus subtítulos son solo tuyos."
+          </div>
+
+          <!-- Botón Saltar Intro -->
+          <button type="button" class="mock-skip-float" id="mockSkipFloat">Saltar Intro ⏭</button>
+
+          <!-- Popover flotante del simulador -->
+          <div class="mock-popover" id="mockPopover"></div>
+
+          <!-- Barra inferior OSC -->
+          <div class="mock-osc">
+            <div class="mock-osc-title">Acero puro (2011) — 1080p • Original sin pérdida</div>
+            <div class="mock-seek-bar" id="mockSeekBar" title="Haz clic para buscar">
+              <div class="mock-seek-fill" id="mockSeekFill"></div>
+              <div class="mock-seek-thumb" id="mockSeekThumb"></div>
+            </div>
+            <div class="mock-osc-row">
+              <div class="mock-osc-group">
+                <button type="button" class="mock-icon-btn" id="mockAudioBtn" title="Pista de audio (independiente por usuario)">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3a9 9 0 0 0-9 9v7c0 1.1.9 2 2 2h4v-8H5v-1a7 7 0 0 1 14 0v1h-4v8h4a2 2 0 0 0 2-2v-7a9 9 0 0 0-9-9Z"/></svg>
+                </button>
+                <button type="button" class="mock-icon-btn accent" id="mockSubBtn" title="Subtítulos, tamaño, posición y Sync">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 14H4V6h16v12ZM6 10h2v2H6v-2Zm0 4h8v2H6v-2Zm10 0h2v2h-2v-2Zm-6-4h8v2h-8v-2Z"/></svg>
+                </button>
+                <span class="mock-time" id="mockTime">00:14:22 / 02:06:43</span>
+              </div>
+
+              <div class="mock-osc-center">
+                <button type="button" class="mock-icon-btn" id="mockBackBtn" title="-5s">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8Z"/></svg>
+                </button>
+                <button type="button" class="mock-icon-btn" id="mockPlayBtn" title="Play / Pausa">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" id="mockPlaySvg"><path d="M6 5h4v14H6V5Zm8 0h4v14h-4V5Z"/></svg>
+                </button>
+                <button type="button" class="mock-icon-btn" id="mockFwdBtn" title="+5s">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M11.5 8c2.65 0 5.05 1 6.9 2.6L22 7v9h-9l3.62-3.62A7.96 7.96 0 0 0 11.5 10.5c-3.54 0-6.55 2.31-7.6 5.5l-2.37-.78C2.92 11.03 6.85 8 11.5 8Z"/></svg>
+                </button>
+              </div>
+
+              <div class="mock-osc-group">
+                <button type="button" class="mock-icon-btn party-pill active" id="mockPartyBtn" title="Watch Together!">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3Zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"/></svg>
+                  <span id="mockViewerNum">3</span>
+                </button>
+                <button type="button" class="mock-icon-btn" id="mockStatsBtn" title="Estadísticas de red">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+                </button>
+                <button type="button" class="mock-icon-btn" id="mockAspectBtn" title="Cambiar modo de pantalla">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 10h2v4H8M16 14h-2v-4h2"/></svg>
+                </button>
+                <button type="button" class="mock-icon-btn" id="mockNativeBtn" title="Abrir en VLC / mpv (.m3u)">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-hint-bar">
+          <span>💡 Haz clic en los iconos de <strong>Subtítulos</strong>, <strong>Audio</strong>, <strong>Watch Together (3)</strong>, <strong>Globo (Estadísticas)</strong> o <strong>Pantalla</strong> dentro del reproductor de arriba.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- PILARES / CAPACIDADES -->
+    <section class="pillars-section" id="sec-pillars">
+      <div class="section-header-block">
+        <div class="section-badge-tag">CAPACIDADES &amp; POTENCIA</div>
+        <h2>¿Qué incluye <span class="highlight">DiscordP2P</span>?</h2>
+        <div class="section-title-line"></div>
+      </div>
+
+      <!-- PILAR 01 -->
+      <article class="pillar-card">
+        <div class="pillar-header-row">
+          <span class="pillar-num-badge">01</span>
+          <div>
+            <h3>4 Métodos Gratuitos (0 €) Integrados en la Caja de Chat</h3>
+            <p class="pillar-sub">Intercepta automáticamente cualquier archivo que supere tu límite de Discord y lo deja en cola hasta que pulsas Enter.</p>
+          </div>
+        </div>
+
+        <div class="methods-grid">
+          <div class="method-tile recommended">
+            <div class="method-top">
+              <span class="method-name">🛡️ Túnel Cloudflare</span>
+              <span class="method-tag primary">Recomendado</span>
+            </div>
+            <p>Streaming directo desde tu PC ocultando tu IP. Soporta Quick Tunnel sin cuenta y verifica por DoH que el enlace ya responde antes de enviarlo al chat.</p>
+            <div class="method-foot">Sin límite · IP oculta · Streaming HTTP Range</div>
+          </div>
+
+          <div class="method-tile">
+            <div class="method-top">
+              <span class="method-name">📦 Litterbox</span>
+              <span class="method-tag">Hasta 1 GB</span>
+            </div>
+            <p>Subida temporal anónima configurable (1h, 12h, 24h o 72h). Ideal cuando quieres apagar tu PC tras mandar el archivo.</p>
+            <div class="method-foot">PC apagado · Enlace directo</div>
+          </div>
+
+          <div class="method-tile">
+            <div class="method-top">
+              <span class="method-name">📁 Gofile</span>
+              <span class="method-tag">Sin límite estricto</span>
+            </div>
+            <p>Hosting anónimo gratuito para archivos grandes que necesitan seguir disponibles aunque cierres Discord.</p>
+            <div class="method-foot">PC apagado · Sin registro</div>
+          </div>
+
+          <div class="method-tile">
+            <div class="method-top">
+              <span class="method-name">🔗 WebRTC P2P</span>
+              <span class="method-tag warn">Colchón directo</span>
+            </div>
+            <p>Conexión directa PC-a-PC por DataChannel y apertura automática UPnP por si algún entorno bloquea Cloudflare.</p>
+            <div class="method-foot">Sin límite · Conexión directa</div>
+          </div>
+        </div>
+      </article>
+
+      <!-- PILAR 02 -->
+      <article class="pillar-card">
+        <div class="pillar-header-row">
+          <span class="pillar-num-badge">02</span>
+          <div>
+            <h3>Streaming Sin Pérdida + Aceleración GPU Automática</h3>
+            <p class="pillar-sub">Siempre mantiene el bitrate y la resolución original del archivo sin recomprimir cuando el navegador lo soporta.</p>
+          </div>
+        </div>
+
+        <div class="feature-pills-row">
+          <span class="f-pill">Remux instantáneo <code>-c:v copy</code></span>
+          <span class="f-pill">H.264 · HEVC (<code>hvc1</code>) · VP9 · AV1</span>
+          <span class="f-pill">Fallback GPU: NVENC · AMF · QSV</span>
+          <span class="f-pill">Salto automático Intro / Outro</span>
+          <span class="f-pill">Botón 1-clic a VLC / mpv (.m3u)</span>
+        </div>
+
+        <p class="pillar-body">
+          Si compartes un <code>.mkv</code> multi-idioma, el servidor local remultiplexa el vídeo sin tocar un solo píxel (copia directa sin pérdida) y extrae todas las pistas de subtítulos a WebVTT con nombres limpios por idioma (<strong>Español</strong>, <strong>Inglés</strong>, <strong>Japonés</strong>...). Y si prefieres verlo fuera del navegador, el botón nativo descarga una lista <code>.m3u</code> lista para abrir directamente en <strong>mpv</strong>, <strong>VLC</strong> o <strong>PotPlayer</strong>.
+        </p>
+      </article>
+
+      <!-- PILAR 03 -->
+      <article class="pillar-card">
+        <div class="pillar-header-row">
+          <span class="pillar-num-badge">03</span>
+          <div>
+            <h3>Watch Together! — Solo el Tiempo, Nunca tus Pistas</h3>
+            <p class="pillar-sub">Sincronización bidireccional pensada para ver películas y series en grupo sin peleas por el idioma.</p>
+          </div>
+        </div>
+
+        <div class="wt-compare-grid">
+          <div class="wt-box synced">
+            <div class="wt-box-head">⚡ Sincronizado entre todos</div>
+            <ul>
+              <li>Minuto exacto y saltos en la barra de tiempo</li>
+              <li>Play / Pausa instantáneo (bidireccional si el anfitrión da permiso)</li>
+              <li>Velocidad de reproducción compartida</li>
+              <li>Contador en vivo de personas viendo la sesión</li>
+            </ul>
+          </div>
+          <div class="wt-box local">
+            <div class="wt-box-head">🎧 100% Independiente en tu pantalla</div>
+            <ul>
+              <li>Tu propia pista de audio (Castellano, Inglés, Japonés...)</li>
+              <li>Tus propios subtítulos, tamaño, posición vertical y offset Sync</li>
+              <li>Tu modo de recorte/aspecto (Original, Llenar, Cine 21:9...)</li>
+              <li>Tu volumen personal sin afectar a nadie más</li>
+            </ul>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- SIMULADOR DE RICH PRESENCE (Estilo Savin-cinemaRPC) -->
+    <section class="rpc-section" id="sec-rpc-demo">
+      <div class="section-header-block">
+        <div class="section-badge-tag">INTEGRACIÓN DISCORD + TMDB</div>
+        <h2>Rich Presence Automático con <span class="highlight">Carátulas TMDb</span></h2>
+        <div class="section-title-line"></div>
+      </div>
+
+      <div class="showcase-card">
+        <div class="showcase-grid">
+          <div class="rpc-controls">
+            <h3>Simula tu perfil de Discord</h3>
+            <p class="rpc-desc">
+              El reproductor limpia automáticamente nombres caóticos como <code>Acero.Puro.2011.1080p.BluRay.x264.mkv</code>, busca la ficha oficial en TMDb y publica tu actividad en directo sin programas externos.
+            </p>
+            <div class="rpc-mode-list">
+              <button type="button" class="selector-btn active" data-rpc="movie">
+                <strong>🎬 Película (Watch Together!)</strong>
+                <span>Muestra carátula oficial, barra de tiempo y contador de viewers</span>
+              </button>
+              <button type="button" class="selector-btn" data-rpc="series">
+                <strong>📺 Serie (Temporada y Episodio)</strong>
+                <span>Detecta <code>S02E05</code> automáticamente y busca la serie en TMDb</span>
+              </button>
+              <button type="button" class="selector-btn" data-rpc="paused">
+                <strong>⏸ En pausa</strong>
+                <span>Congela el contador e indica estado pausado en tu perfil</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="discord-mock-wrap">
+            <div class="discord-mock">
+              <div class="discord-header">Viendo</div>
+              <div class="discord-activity">
+                <div class="discord-poster" id="rpcPoster">
+                  <div class="poster-art" id="rpcPosterArt">
+                    <span class="poster-year" id="rpcPosterYear">2011</span>
+                    <span class="poster-title-art" id="rpcPosterLabel">ACERO PURO</span>
+                  </div>
+                </div>
+                <div class="discord-info">
+                  <div class="discord-app-name" id="rpcTitle">Acero puro (2011)</div>
+                  <div class="discord-state" id="rpcState">Watch Together! • 3 viendo</div>
+                  <div class="discord-timeline" id="rpcTimeline">
+                    <div class="discord-bar"><div class="discord-bar-fill" id="rpcBarFill"></div></div>
+                    <div class="discord-bar-times">
+                      <span id="rpcElapsed">00:42:18</span>
+                      <span id="rpcDuration">02:06:43</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="discord-btns">
+                <a href="https://www.themoviedb.org/" target="_blank" rel="noopener" class="discord-btn">Ver información</a>
+                <a href="https://github.com/MVP-Savyn/DiscordP2P" target="_blank" rel="noopener" class="discord-btn accent-btn">DiscordP2P</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARQUITECTURA / FLUJO -->
+    <section class="arch-section" id="sec-architecture">
+      <div class="section-header-block">
+        <div class="section-badge-tag">ARQUITECTURA TÉCNICA</div>
+        <h2>Cómo viaja tu archivo <span class="highlight">sin tocar servidores de pago</span></h2>
+        <div class="section-title-line"></div>
+      </div>
+
+      <div class="flow-diagram">
+        <div class="flow-node">
+          <div class="flow-icon">💻</div>
+          <h4>Tu PC (Discord + Vencord)</h4>
+          <p>Servidor HTTP local en <code>127.0.0.1</code> con remux FFmpeg sin pérdida y bridge IPC.</p>
+        </div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-node highlight-node">
+          <div class="flow-icon">🛡️</div>
+          <h4>Cloudflare Tunnel + DoH</h4>
+          <p>Cifra el tráfico, oculta tu IP pública y comprueba por <code>1.1.1.1</code> que el enlace ya carga antes de mandarlo.</p>
+        </div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-node">
+          <div class="flow-icon">🎬</div>
+          <h4>Navegador / mpv / VLC</h4>
+          <p>Tus amigos ven el vídeo al instante con Watch Together!, estadísticas de red y pistas independientes.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- INSTALACIÓN -->
+    <section class="install-section" id="sec-install">
+      <div class="section-header-block">
+        <div class="section-badge-tag">EMPIEZA EN 2 MINUTOS</div>
+        <h2>Instalación en <span class="highlight">Vencord</span></h2>
+        <div class="section-title-line"></div>
+      </div>
+
+      <div class="install-steps">
+        <div class="step-card">
+          <span class="step-num">1</span>
+          <div class="step-body">
+            <h4>Clona Vencord y añade el plugin DiscordP2P</h4>
+            <div class="code-box">
+              <pre><code>git clone https://github.com/Vendicated/Vencord.git
+git clone https://github.com/MVP-Savyn/DiscordP2P.git
+Copy-Item -Recurse DiscordP2P\plugin Vencord\src\userplugins\discordP2P
+cd Vencord &amp;&amp; pnpm install</code></pre>
+              <button type="button" class="copy-code-btn" data-copy="git clone https://github.com/Vendicated/Vencord.git&#10;git clone https://github.com/MVP-Savyn/DiscordP2P.git&#10;Copy-Item -Recurse DiscordP2P\plugin Vencord\src\userplugins\discordP2P&#10;cd Vencord &amp;&amp; pnpm install">Copiar</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <span class="step-num">2</span>
+          <div class="step-body">
+            <h4>Compila e inyecta en Discord</h4>
+            <p>Cierra Discord por completo (incluida la bandeja del sistema) y ejecuta:</p>
+            <div class="code-box">
+              <pre><code>pnpm build
+pnpm inject</code></pre>
+              <button type="button" class="copy-code-btn" data-copy="pnpm build&#10;pnpm inject">Copiar</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="step-card">
+          <span class="step-num">3</span>
+          <div class="step-body">
+            <h4>Activa el plugin y arrastra cualquier archivo</h4>
+            <p>Abre Discord → <strong>Ajustes → Vencord → Plugins → DiscordP2P</strong>. Si no tienes <code>cloudflared</code>, el propio plugin incluye un botón de instalación automática en 1 clic.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <strong>DiscordP2P</strong> · Creado por <a href="https://github.com/MVP-Savyn" target="_blank" rel="noopener">MVP-Savyn</a>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/MVP-Savyn/DiscordP2P" target="_blank" rel="noopener">Repositorio GitHub</a>
+          <span>·</span>
+          <a href="#sec-player-demo">Demo Reproductor</a>
+          <span>·</span>
+          <a href="#sec-install">Guía de Instalación</a>
+        </div>
+      </div>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

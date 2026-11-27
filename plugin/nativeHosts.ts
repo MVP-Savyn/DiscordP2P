@@ -1,0 +1,277 @@
+import * as fs from "node:fs";
+import * as https from "node:https";
+
+import { requestBridgeChunk } from "./nativeServer";
+import { generateToken } from "./nativeUtils";
+import type { LitterboxExpiry, ShareProviderId, UploadProgress } from "./types";
+
+const BRIDGE_STREAM_CHUNK = 1024 * 1024;
+const LITTERBOX_MAX_BYTES = 1024 * 1024 * 1024; // 1 GB
+
+interface MultipartUploadInput {
+    taskId: string;
+    provider: ShareProviderId;
+    url: string;
+    fields: Record<string, string>;
+    fileFieldName: string;
+    filename: string;
+    size: number;
+    mimeType: string;
+    filePath?: string;
+    bridgeShareId?: string;
+    onProgress: (p: UploadProgress) => void;
+}
+
+function getJson(urlStr: string): Promise<any> {
+    return new Promise((resolve, reject) => {
+        https.get(urlStr, { headers: { "User-Agent": "DiscordP2P-Vencord/1.0" } }, res => {
+            const chunks: Buffer[] = [];
+            res.on("data", c => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+            res.on("end", () => {
+                const txt = Buffer.concat(chunks).toString("utf8");
+                try {
+                    resolve(JSON.parse(txt));
+                } catch {
+                    reject(new Error(`Respuesta inválida de ${urlStr}: ${txt.slice(0, 150)}`));
+                }
+            });
+        }).on("error", reject);
+    });
+}
+
+async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string> {
+    const boundary = `----DiscordP2PBoundary${generateToken(12)}`;
+    const safeFilename = opts.filename.replace(/[\r\n"]/g, "_");
+
+    let preambleStr = "";
+    for (const [k, v] of Object.entries(opts.fields)) {
+        preambleStr += `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`;
+    }
+    preambleStr += `--${boundary}\r\nContent-Disposition: form-data; name="${opts.fileFieldName}"; filename="${safeFilename}"\r\nContent-Type: ${opts.mimeType || "application/octet-stream"}\r\n\r\n`;
+
+    const preamble = Buffer.from(preambleStr, "utf8");
+    const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
+    const contentLength = preamble.length + opts.size + epilogue.length;
+
+    const u = new URL(opts.url);
+
+    return new Promise<string>((resolve, reject) => {
+        const req = https.request({
+            hostname: u.hostname,
+            port: u.port || 443,
+            path: u.pathname + u.search,
+            method: "POST",
+            headers: {
+                "Content-Type": `multipart/form-data; boundary=${boundary}`,
+                "Content-Length": contentLength,
+                "User-Agent": "DiscordP2P-Vencord/1.0"
+            }
+        }, res => {
+            const chunks: Buffer[] = [];
+            res.on("data", c => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+            res.on("end", () => {
+                const body = Buffer.concat(chunks).toString("utf8");
+                const status = res.statusCode ?? 0;
+                if (status < 200 || status >= 300) {
+                    reject(new Error(`HTTP ${status}: ${body.slice(0, 220)}`));
+                    return;
+                }
+                resolve(body);
+            });
+        });
+
+        req.on("error", reject);
+
+        const writeBuffer = async (buf: Buffer) => {
+            if (!req.write(buf)) {
+                await new Promise<void>(r => req.once("drain", r));
+            }
+        };
+
+        void (async () => {
+            try {
+                await writeBuffer(preamble);
+                let loaded = 0;
+
+                if (opts.filePath) {
+                    await new Promise<void>((resStream, rejStream) => {
+                        const rs = fs.createReadStream(opts.filePath!, { highWaterMark: 256 * 1024 });
+                        rs.on("data", chunk => {
+                            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                            loaded += buf.length;
+                            opts.onProgress({
+                                taskId: opts.taskId,
+                                provider: opts.provider,
+                                filename: opts.filename,
+                                loaded,
+                                total: opts.size,
+                                stage: "uploading"
+                            });
+                            if (!req.write(buf)) {
+                                rs.pause();
+                                req.once("drain", () => rs.resume());
+                            }
+                        });
+                        rs.on("end", resStream);
+                        rs.on("error", rejStream);
+                    });
+                } else if (opts.bridgeShareId) {
+                    let offset = 0;
+                    while (offset < opts.size) {
+                        const end = Math.min(offset + BRIDGE_STREAM_CHUNK, opts.size);
+                        const buf = await requestBridgeChunk(opts.bridgeShareId, offset, end);
+                        if (buf.length === 0) break;
+                        await writeBuffer(buf);
+                        offset += buf.length;
+                        opts.onProgress({
+                            taskId: opts.taskId,
+                            provider: opts.provider,
+                            filename: opts.filename,
+                            loaded: offset,
+                            total: opts.size,
+                            stage: "uploading"
+                        });
+                    }
+                } else {
+                    throw new Error("No hay archivo ni puente de lectura disponible.");
+                }
+
+                opts.onProgress({
+                    taskId: opts.taskId,
+                    provider: opts.provider,
+                    filename: opts.filename,
+                    loaded: opts.size,
+                    total: opts.size,
+                    stage: "finalizing"
+                });
+
+                await writeBuffer(epilogue);
+                req.end();
+            } catch (err) {
+                req.destroy();
+                reject(err);
+            }
+        })();
+    });
+}
+
+export async function uploadToLitterbox(
+    input: {
+        taskId: string;
+        filename: string;
+        size: number;
+        mimeType: string;
+        filePath?: string;
+        bridgeShareId?: string;
+        expiry: LitterboxExpiry;
+    },
+    onProgress: (p: UploadProgress) => void
+): Promise<{ url: string; expiresAt: number; }> {
+    if (input.size > LITTERBOX_MAX_BYTES) {
+        throw new Error("Litterbox admite un máximo de 1 GB por archivo. Usa Túnel Cloudflare, Gofile o WebRTC.");
+    }
+
+    onProgress({
+        taskId: input.taskId,
+        provider: "litterbox",
+        filename: input.filename,
+        loaded: 0,
+        total: input.size,
+        stage: "preparing"
+    });
+
+    const resp = await streamMultipartUpload({
+        taskId: input.taskId,
+        provider: "litterbox",
+        url: "https://litterbox.catbox.moe/resources/internals/api.php",
+        fields: {
+            reqtype: "fileupload",
+            time: input.expiry
+        },
+        fileFieldName: "fileToUpload",
+        filename: input.filename,
+        size: input.size,
+        mimeType: input.mimeType,
+        filePath: input.filePath,
+        bridgeShareId: input.bridgeShareId,
+        onProgress
+    });
+
+    const cleanUrl = resp.trim();
+    if (!cleanUrl.startsWith("https://")) {
+        throw new Error(`Respuesta inesperada de Litterbox: ${cleanUrl.slice(0, 180)}`);
+    }
+
+    const hours = parseInt(input.expiry, 10) || 24;
+    const expiresAt = Date.now() + hours * 3600 * 1000;
+
+    onProgress({
+        taskId: input.taskId,
+        provider: "litterbox",
+        filename: input.filename,
+        loaded: input.size,
+        total: input.size,
+        stage: "done",
+        url: cleanUrl
+    });
+
+    return { url: cleanUrl, expiresAt };
+}
+
+export async function uploadToGofile(
+    input: {
+        taskId: string;
+        filename: string;
+        size: number;
+        mimeType: string;
+        filePath?: string;
+        bridgeShareId?: string;
+    },
+    onProgress: (p: UploadProgress) => void
+): Promise<{ url: string; }> {
+    onProgress({
+        taskId: input.taskId,
+        provider: "gofile",
+        filename: input.filename,
+        loaded: 0,
+        total: input.size,
+        stage: "preparing"
+    });
+
+    const serverInfo = await getJson("https://api.gofile.io/servers");
+    const servers = serverInfo?.data?.servers || serverInfo?.data?.serversAllZone;
+    const serverName = servers?.[0]?.name || "upload";
+    const uploadEndpoint = `https://${serverName}.gofile.io/contents/uploadfile`;
+
+    const rawResp = await streamMultipartUpload({
+        taskId: input.taskId,
+        provider: "gofile",
+        url: uploadEndpoint,
+        fields: {},
+        fileFieldName: "file",
+        filename: input.filename,
+        size: input.size,
+        mimeType: input.mimeType,
+        filePath: input.filePath,
+        bridgeShareId: input.bridgeShareId,
+        onProgress
+    });
+
+    const json = JSON.parse(rawResp);
+    const downloadPage = json?.data?.downloadPage;
+    if (json?.status !== "ok" || !downloadPage) {
+        throw new Error(`Error en Gofile: ${rawResp.slice(0, 200)}`);
+    }
+
+    onProgress({
+        taskId: input.taskId,
+        provider: "gofile",
+        filename: input.filename,
+        loaded: input.size,
+        total: input.size,
+        stage: "done",
+        url: downloadPage
+    });
+
+    return { url: downloadPage };
+}

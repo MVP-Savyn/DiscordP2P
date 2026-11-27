@@ -1,0 +1,14 @@
+# Local Vencord checkout (kept out of this plugin repo)
+Vencord/
+
+# Dependencies & build artifacts
+node_modules/
+dist/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

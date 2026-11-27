@@ -1,0 +1,542 @@
+.vc-dp2p-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.vc-dp2p-section-label {
+    color: var(--text-subtle, var(--text-muted, #b5bac1));
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+    margin-bottom: 6px;
+}
+
+.vc-dp2p-method-box {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--background-surface-high, var(--background-base-lower, #1e1f22));
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.vc-dp2p-method-name {
+    color: var(--text-default, #f2f3f5);
+    font-weight: 700;
+    font-size: 14px;
+}
+
+.vc-dp2p-method-limit {
+    color: var(--text-muted, #949ba4);
+    font-size: 13px;
+}
+
+/* Native-matching Discord attachment shelf inside channelTextArea */
+.vc-dp2p-tray {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 16px;
+    padding: 20px 16px 12px 16px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+    box-sizing: border-box;
+    scrollbar-width: thin;
+}
+
+.vc-dp2p-tray-floating {
+    position: fixed;
+    left: 50%;
+    bottom: 84px;
+    transform: translateX(-50%);
+    width: min(680px, calc(100vw - 48px));
+    background: var(--background-base-lower, #18191c);
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    z-index: 1000;
+}
+
+.vc-dp2p-attach-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 200px;
+    min-width: 200px;
+    height: 200px;
+    flex-shrink: 0;
+    padding: 8px;
+    border-radius: 8px;
+    background: var(--background-base-lowest, #08090a);
+    box-sizing: border-box;
+    user-select: none;
+}
+
+.vc-dp2p-attach-actions {
+    position: absolute;
+    top: -8px;
+    right: -8px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--background-base-lower, #111214);
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+    z-index: 2;
+}
+
+.vc-dp2p-attach-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-feedback-critical, #f23f43);
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+
+.vc-dp2p-attach-action-btn:hover {
+    background: var(--background-mod-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.vc-dp2p-attach-preview {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    overflow: hidden;
+    border-radius: 4px;
+}
+
+.vc-dp2p-attach-thumb {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 4px;
+}
+
+.vc-dp2p-attach-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 2px 0;
+    min-width: 0;
+}
+
+.vc-dp2p-attach-name {
+    color: var(--text-default, #f2f3f5);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-dp2p-attach-size {
+    color: var(--text-muted, #949ba4);
+    font-size: 11px;
+    line-height: 14px;
+}
+
+.vc-dp2p-file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 190px;
+    overflow-y: auto;
+}
+
+.vc-dp2p-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--background-surface-high, var(--background-base-lower, #1e1f22));
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.vc-dp2p-file-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.vc-dp2p-file-name {
+    color: var(--text-default, #f2f3f5);
+    font-weight: 600;
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-dp2p-file-meta {
+    color: var(--text-muted, #949ba4);
+    font-size: 12px;
+}
+
+.vc-dp2p-progress-wrap {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--background-base-lowest, #08090a);
+    overflow: hidden;
+}
+
+.vc-dp2p-progress-bar {
+    height: 100%;
+    background: var(--brand-500, #5865f2);
+    transition: width 120ms linear;
+}
+
+.vc-dp2p-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--background-surface-high, var(--background-base-lower, #1e1f22));
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+    flex-wrap: wrap;
+}
+
+.vc-dp2p-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--background-mod-subtle, rgba(255, 255, 255, 0.08));
+    color: var(--text-default, #f2f3f5);
+}
+
+.vc-dp2p-pill-ok {
+    background: rgba(35, 165, 90, 0.2);
+    color: #5ce08d;
+}
+
+.vc-dp2p-pill-warn {
+    background: rgba(240, 178, 50, 0.2);
+    color: #ffd98a;
+}
+
+.vc-dp2p-pill-err {
+    background: rgba(242, 63, 67, 0.2);
+    color: #ff8a8c;
+}
+
+.vc-dp2p-share-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.vc-dp2p-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 6px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--background-surface-high, var(--background-base-lower, #1e1f22));
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+    max-width: 520px;
+}
+
+.vc-dp2p-card-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.vc-dp2p-card-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(88, 101, 242, 0.18);
+    color: var(--brand-400, #7983f5);
+    flex-shrink: 0;
+}
+
+.vc-dp2p-card-btns {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.vc-dp2p-row-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.vc-dp2p-video-wrap {
+    position: relative;
+    display: inline-block;
+    margin-top: 6px;
+    max-width: min(520px, 100%);
+    border-radius: 8px;
+    overflow: hidden;
+    background: #000;
+}
+
+.vc-dp2p-video-player {
+    display: block;
+    width: 100%;
+    max-width: 520px;
+    max-height: 360px;
+    background: #000;
+    border-radius: 8px;
+}
+
+.vc-dp2p-video-loading-box {
+    width: min(460px, 90vw);
+    aspect-ratio: 16 / 9;
+    background: #0d0e14;
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+}
+
+.vc-dp2p-video-player-pending {
+    width: 100%;
+    height: 100%;
+}
+
+.vc-dp2p-video-overlay {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: flex;
+    gap: 6px;
+    opacity: 0;
+    transition: opacity 140ms ease;
+    z-index: 2;
+}
+
+.vc-dp2p-video-wrap:hover .vc-dp2p-video-overlay {
+    opacity: 1;
+}
+
+.vc-dp2p-video-loading {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.7);
+    color: var(--text-default, #f2f3f5);
+    font-size: 11px;
+    font-weight: 600;
+    pointer-events: none;
+    z-index: 2;
+}
+
+.vc-dp2p-video-poster {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: min(460px, 90vw);
+    aspect-ratio: 16 / 9;
+    padding: 16px;
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+    border-radius: 8px;
+    background: radial-gradient(circle at 50% 35%, rgba(88, 101, 242, 0.24) 0%, #0d0e14 68%);
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: border-color 140ms ease, filter 140ms ease;
+}
+
+.vc-dp2p-video-poster:hover {
+    border-color: rgba(121, 131, 245, 0.55);
+}
+
+.vc-dp2p-video-badge {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.55);
+    color: #9aa4ff;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.vc-dp2p-video-playbtn {
+    width: 60px;
+    height: 60px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.68);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    color: #fff;
+    padding-left: 3px;
+    transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.vc-dp2p-video-poster:hover .vc-dp2p-video-playbtn {
+    transform: scale(1.06);
+    background: var(--brand-500, #5865f2);
+}
+
+.vc-dp2p-video-caption {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 10px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    text-align: left;
+}
+
+.vc-dp2p-video-caption-name {
+    color: var(--text-default, #f2f3f5);
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vc-dp2p-method-float {
+    position: fixed;
+    z-index: 1200;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+}
+
+.vc-dp2p-method-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 11px;
+    border-radius: 7px;
+    background: var(--background-surface-high, var(--background-base-lower, #161821));
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+    color: var(--text-default, #f2f3f5);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+    transition: border-color 120ms ease, background-color 120ms ease;
+    font-family: inherit;
+}
+
+.vc-dp2p-method-pill:hover:not(:disabled) {
+    border-color: rgba(121, 131, 245, 0.7);
+}
+
+.vc-dp2p-method-pill:disabled {
+    opacity: 0.75;
+    cursor: wait;
+}
+
+.vc-dp2p-method-caret {
+    color: var(--text-muted, #949ba4);
+    font-size: 10px;
+}
+
+.vc-dp2p-method-menu {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    right: 0;
+    width: 310px;
+    max-width: 90vw;
+    padding: 6px;
+    border-radius: 8px;
+    background: var(--background-base-lower, #111214);
+    border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.vc-dp2p-method-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-default, #f2f3f5);
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+}
+
+.vc-dp2p-method-item:hover {
+    background: var(--background-mod-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.vc-dp2p-method-item-active {
+    background: rgba(88, 101, 242, 0.18);
+    border-color: rgba(88, 101, 242, 0.55);
+}
+
+.vc-dp2p-method-item-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-default, #f2f3f5);
+}
+
+.vc-dp2p-method-item-limit {
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--text-muted, #949ba4);
+}
+
+.vc-dp2p-method-item-warn {
+    font-size: 11px;
+    color: var(--text-feedback-critical, #ff8a8c);
+}
+
+.vc-dp2p-video-caption-size {
+    color: var(--text-muted, #949ba4);
+    font-size: 11px;
+    flex-shrink: 0;
+}
