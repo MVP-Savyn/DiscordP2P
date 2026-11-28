@@ -3876,15 +3876,58 @@ export function renderWatchPlayerHtml(params: {
     transition: transform 80ms linear;
   }
   .pdf-frame { flex: 1; width: 100%; border: none; background: #fff; }
-  .zip-viewer { padding: 24px 18px; align-items: center; overflow: hidden; }
+  .zip-viewer {
+    position: relative;
+    padding: 24px 18px;
+    align-items: center;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(255,255,255,0.032) 1px, transparent 0) 0 0 / 28px 28px,
+      #05070d;
+  }
+  .zip-viewer::before,
+  .zip-viewer::after {
+    content: "";
+    position: absolute;
+    inset: -25%;
+    pointer-events: none;
+    z-index: 0;
+    will-change: transform;
+  }
+  .zip-viewer::before {
+    background:
+      radial-gradient(42% 42% at 24% 28%, rgba(88, 101, 242, 0.16), transparent 68%),
+      radial-gradient(36% 36% at 78% 72%, rgba(56, 189, 248, 0.10), transparent 68%);
+    animation: dp2pDriftA 26s ease-in-out infinite alternate;
+  }
+  .zip-viewer::after {
+    background:
+      radial-gradient(34% 34% at 74% 24%, rgba(245, 158, 11, 0.07), transparent 68%),
+      radial-gradient(38% 38% at 28% 80%, rgba(99, 102, 241, 0.11), transparent 68%);
+    animation: dp2pDriftB 34s ease-in-out infinite alternate;
+  }
+  @keyframes dp2pDriftA {
+    0% { transform: translate3d(-3%, -2%, 0) scale(1); }
+    100% { transform: translate3d(4%, 3%, 0) scale(1.06); }
+  }
+  @keyframes dp2pDriftB {
+    0% { transform: translate3d(3%, 2%, 0) scale(1.04); }
+    100% { transform: translate3d(-4%, -3%, 0) scale(0.98); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .zip-viewer::before, .zip-viewer::after { animation: none; }
+  }
   .gal-card {
+    position: relative;
+    z-index: 1;
     width: min(860px, 96vw);
     height: calc(100vh - 64px);
     display: flex;
     flex-direction: column;
     border-radius: 14px;
-    background: rgba(13,17,24,0.95);
-    border: 1px solid rgba(255,255,255,0.1);
+    background: rgba(11, 15, 23, 0.78);
+    backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,0.09);
     overflow: hidden;
   }
   .gal-head {
@@ -3920,6 +3963,8 @@ export function renderWatchPlayerHtml(params: {
   .zip-path { font-family: ui-monospace, Consolas, monospace; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .zip-sz { color: #94a3b8; flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 12px; }
   .exp-shell {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: stretch;
     justify-content: center;
