@@ -644,6 +644,73 @@ async function sendCrawlerOpenGraph(req: http.IncomingMessage, res: http.ServerR
     res.end(req.method === "HEAD" ? undefined : html);
 }
 
+async function resolveEntryShareView(
+    share: ShareRecord,
+    entryParam: string | null
+): Promise<(ShareRecord & { entryRelPath?: string; }) | null> {
+    if (!entryParam) return share;
+    const relPath = normalizeRelZipPath(entryParam);
+    if (!relPath) return null;
+    const fileName = relPath.split("/").pop() || "archivo";
+
+    if (share.folderPath) {
+        const absPath = resolveFolderEntryAbsPath(share.folderPath, relPath);
+        if (!absPath) return null;
+        try {
+            const st = await fs.promises.stat(absPath);
+            if (!st.isFile()) return null;
+            return {
+                ...share,
+                id: `${share.id}::${relPath}`,
+                filename: fileName,
+                size: st.size,
+                mimeType: inferMimeType(fileName),
+                filePath: absPath,
+                folderPath: undefined,
+                webFolderEntries: undefined,
+                entryRelPath: relPath
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    if (share.webFolderEntries?.length) {
+        const entry = share.webFolderEntries.find(e => e.relPath === relPath);
+        if (!entry) return null;
+        return {
+            ...share,
+            id: `${share.id}::${relPath}`,
+            filename: fileName,
+            size: entry.size,
+            mimeType: inferMimeType(fileName),
+            filePath: undefined,
+            folderPath: undefined,
+            webFolderEntries: undefined,
+            entryRelPath: relPath
+        };
+    }
+
+    if (share.filePath && ZIP_EXT_RE.test(share.filename)) {
+        const detailed = await getOrBuildZipDetailed(share);
+        const entry = detailed?.entries.find(e => !e.isDir && e.path === relPath);
+        if (!entry) return null;
+        return {
+            ...share,
+            id: `${share.id}::${relPath}`,
+            filename: fileName,
+            size: entry.size,
+            mimeType: inferMimeType(fileName),
+            filePath: undefined,
+            folderPath: undefined,
+            webFolderEntries: undefined,
+            entryRelPath: relPath
+        };
+    }
+
+    return null;
+}
+
 async function handleWatchRoute(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL) {
     if (req.method !== "GET" && req.method !== "HEAD") {
         res.writeHead(405, { "Content-Type": "text/plain" });
@@ -673,15 +740,23 @@ async function handleWatchRoute(req: http.IncomingMessage, res: http.ServerRespo
         return;
     }
 
+    const entryParam = parsedUrl.searchParams.get("entry");
+    const targetShare = entryParam ? await resolveEntryShareView(activeShare, entryParam) : activeShare;
+    if (!targetShare) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Archivo no encontrado dentro del enlace.");
+        return;
+    }
+
     const html = renderWatchPlayerHtml({
         token: activeShare.token,
-        filename: activeShare.filename,
-        size: activeShare.size,
-        viewerKind: classifyViewerKind(activeShare.filename, Boolean(activeShare.folderPath || activeShare.webFolderEntries?.length))
+        filename: targetShare.filename,
+        size: targetShare.size,
+        viewerKind: classifyViewerKind(targetShare.filename, Boolean(targetShare.folderPath || targetShare.webFolderEntries?.length))
     });
     res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:${RPC_BRIDGE_PORT}; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:${RPC_BRIDGE_PORT}; img-src 'self' data: blob: https://image.tmdb.org; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Referrer-Policy": "no-referrer",
@@ -787,6 +862,7 @@ function extractLargestEmbeddedJpeg(filePath: string, maxReadBytes = 24 * 1024 *
 
 const zipManifestCache = new Map<string, ZipArchiveSummary>();
 const zipDetailedCache = new Map<string, ZipDetailedArchive>();
+const zipPostersCache = new Map<string, Record<string, { title: string; posterUrl: string | null; epInfo: string | null; }>>();
 
 function getManifestFilePath(shareId: string): string {
     const dir = path.join(getDataDir(), "manifests");
@@ -797,6 +873,7 @@ function getManifestFilePath(shareId: string): string {
 function deleteZipManifest(shareId: string) {
     zipManifestCache.delete(shareId);
     zipDetailedCache.delete(shareId);
+    zipPostersCache.delete(shareId);
     try {
         const fp = path.join(getDataDir(), "manifests", `${shareId}.json`);
         if (fs.existsSync(fp)) fs.unlinkSync(fp);
@@ -921,6 +998,39 @@ async function handlePreviewRoute(req: http.IncomingMessage, res: http.ServerRes
         return;
     }
 
+    if (kind === "posters") {
+        const cached = zipPostersCache.get(activeShare.id);
+        if (cached) {
+            res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+            res.end(JSON.stringify({ posters: cached }));
+            return;
+        }
+        const summary = await getOrBuildZipManifest(activeShare);
+        const videoEntries = (summary?.entries || [])
+            .filter(e => !e.isDir && VIDEO_EXT_RE.test(e.path))
+            .slice(0, 60);
+        const posters: Record<string, { title: string; posterUrl: string | null; epInfo: string | null; }> = {};
+        let cursor = 0;
+        const worker = async () => {
+            while (cursor < videoEntries.length) {
+                const idx = cursor++;
+                const entry = videoEntries[idx];
+                const base = entry.path.split("/").pop() || entry.path;
+                const info = await lookupTmdbForFilename(base).catch(() => null);
+                posters[entry.path] = {
+                    title: info?.title || base,
+                    posterUrl: info?.posterUrl || null,
+                    epInfo: info?.epInfo || null
+                };
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, videoEntries.length) }, () => worker()));
+        zipPostersCache.set(activeShare.id, posters);
+        res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ posters }));
+        return;
+    }
+
     if (kind === "text") {
         const MAX_TEXT_PREVIEW = 512 * 1024;
         let textBuf: Buffer = Buffer.alloc(0);
@@ -1039,9 +1149,17 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
             return;
         }
 
+        const entryParam = parsed.searchParams.get("entry");
+        const targetShare = entryParam ? await resolveEntryShareView(activeShare, entryParam) : activeShare;
+        if (!targetShare) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Archivo no encontrado" }));
+            return;
+        }
+
         const viewerKind = classifyViewerKind(
-            activeShare.filename,
-            Boolean(activeShare.folderPath || activeShare.webFolderEntries?.length)
+            targetShare.filename,
+            Boolean(targetShare.folderPath || targetShare.webFolderEntries?.length)
         );
         if (viewerKind !== "video" && viewerKind !== "audio") {
             res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -1061,16 +1179,19 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
         const tmdbPromise = fastMode
             ? Promise.resolve(null)
             : Promise.race([
-                lookupTmdbForFilename(activeShare.filename).catch(() => null),
+                lookupTmdbForFilename(targetShare.filename).catch(() => null),
                 new Promise<null>(resolve => setTimeout(() => resolve(null), 900))
             ]);
         const [meta, tmdb] = await Promise.all([
-            probeMediaMeta(activeShare, localPort, SERVER_SECRET),
+            probeMediaMeta(targetShare, localPort, SERVER_SECRET),
             tmdbPromise
         ]);
-        const authQs = activeShare.pin ? `?auth=${encodeURIComponent(computeShareAuthToken(activeShare))}` : "";
+        const subQsParts: string[] = [];
+        if (activeShare.pin) subQsParts.push(`auth=${encodeURIComponent(computeShareAuthToken(activeShare))}`);
+        if (entryParam) subQsParts.push(`entry=${encodeURIComponent(entryParam)}`);
+        const authQs = subQsParts.length ? `?${subQsParts.join("&")}` : "";
         if (!meta) {
-            const ext = path.extname(activeShare.filename).toLowerCase();
+            const ext = path.extname(targetShare.filename).toLowerCase();
             const fallbackDirectPlayable = ext === ".mp4" || ext === ".m4v" || ext === ".webm" || ext === ".ogv";
             res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
             res.end(JSON.stringify({ viewerKind, duration: 0, directPlayable: fallbackDirectPlayable, audioTracks: [], subtitleTracks: [], chapters: [], tmdb }));
@@ -1119,11 +1240,19 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
         const quality = qualityRaw === "1080p" || qualityRaw === "720p" || qualityRaw === "480p" ? qualityRaw : "orig";
         const audioOnly = parsed.searchParams.get("audioOnly") === "1";
 
-        const meta = await probeMediaMeta(activeShare, localPort, SERVER_SECRET).catch(() => null);
+        const entryParam = parsed.searchParams.get("entry");
+        const targetShare = entryParam ? await resolveEntryShareView(activeShare, entryParam) : activeShare;
+        if (!targetShare) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Archivo no encontrado.");
+            return;
+        }
+
+        const meta = await probeMediaMeta(targetShare, localPort, SERVER_SECRET).catch(() => null);
         const copyVideo = !compat && quality === "orig" && canCopyVideoForMp4Remux(meta?.videoCodec);
         const selectedAudio = meta?.audioTracks?.find(t => t.index === audioIdx);
         const copyAudio = canCopyAudioForMp4Remux(selectedAudio?.codec);
-        const sourceInput = getShareMediaSource(activeShare, localPort, SERVER_SECRET);
+        const sourceInput = getShareMediaSource(targetShare, localPort, SERVER_SECRET);
 
         const qPreset = quality === "480p"
             ? { h: 480, br: "1500k", max: "1800k", buf: "3000k", crf: "23" }
@@ -1319,8 +1448,18 @@ async function handleSubtitleRoute(req: http.IncomingMessage, res: http.ServerRe
             res.end(JSON.stringify({ error: "PIN required", locked: true }));
             return;
         }
-        const authQs = activeShare.pin ? `?auth=${encodeURIComponent(computeShareAuthToken(activeShare))}` : "";
-        const tracks = await fetchOpenSubtitlesForShare(activeShare).catch(() => []);
+        const entryParam = parsedUrl.searchParams.get("entry");
+        const targetShare = entryParam ? await resolveEntryShareView(activeShare, entryParam) : activeShare;
+        if (!targetShare) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "application/json" });
+            res.end(JSON.stringify({ tracks: [] }));
+            return;
+        }
+        const qsParts: string[] = [];
+        if (activeShare.pin) qsParts.push(`auth=${encodeURIComponent(computeShareAuthToken(activeShare))}`);
+        if (entryParam) qsParts.push(`entry=${encodeURIComponent(entryParam)}`);
+        const authQs = qsParts.length ? `?${qsParts.join("&")}` : "";
+        const tracks = await fetchOpenSubtitlesForShare(targetShare).catch(() => []);
         res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
         res.end(JSON.stringify({
             tracks: tracks.map(t => ({
@@ -1375,7 +1514,9 @@ async function handleSubtitleRoute(req: http.IncomingMessage, res: http.ServerRe
             res.end("PIN required");
             return;
         }
-        const vtt = await fetchOpenSubtitleVtt(activeShare, subId).catch(() => null);
+        const entryParam = parsedUrl.searchParams.get("entry");
+        const targetShare = entryParam ? await resolveEntryShareView(activeShare, entryParam) : activeShare;
+        const vtt = targetShare ? await fetchOpenSubtitleVtt(targetShare, subId).catch(() => null) : null;
         if (!vtt) {
             res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
             res.end("No se pudo descargar el subtítulo de OpenSubtitles.");
@@ -1409,7 +1550,9 @@ async function handleSubtitleRoute(req: http.IncomingMessage, res: http.ServerRe
             return;
         }
 
-        const vtt = await extractSubtitleVtt(activeShare, subIndex, localPort, SERVER_SECRET).catch(() => null);
+        const entryParam = parsedUrl.searchParams.get("entry");
+        const targetShare = entryParam ? await resolveEntryShareView(activeShare, entryParam) : activeShare;
+        const vtt = targetShare ? await extractSubtitleVtt(targetShare, subIndex, localPort, SERVER_SECRET).catch(() => null) : null;
         if (!vtt) {
             res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
             res.end("No se pudo extraer la pista de subtítulos.");
@@ -1495,10 +1638,12 @@ async function handleDownloadEntryRoute(req: http.IncomingMessage, res: http.Ser
     const rawMime = inferMimeType(fileName);
     const encodedName = encodeURIComponent(fileName).replace(/['()]/g, escape).replace(/\*/g, "%2A");
     const asciiFallback = fileName.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "'");
+    const isInline = parsedUrl.searchParams.get("inline") === "1"
+        && /^(video|audio|image|text)\/|application\/pdf/i.test(rawMime);
     const baseHeaders: Record<string, string | number> = {
         ...corsHeaders,
         "Content-Type": rawMime,
-        "Content-Disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
+        "Content-Disposition": `${isInline ? "inline" : "attachment"}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff"
     };

@@ -10,18 +10,25 @@ export const WATCH_PLAYER_JS = `(() => {
   const AUTH_TOKEN = (() => {
     try { return new URLSearchParams(window.location.search).get("auth") || ""; } catch { return ""; }
   })();
+  const ENTRY_PATH = (() => {
+    try { return new URLSearchParams(window.location.search).get("entry") || ""; } catch { return ""; }
+  })();
   const authParam = AUTH_TOKEN ? ("auth=" + encodeURIComponent(AUTH_TOKEN)) : "";
+  const entryParam = ENTRY_PATH ? ("entry=" + encodeURIComponent(ENTRY_PATH)) : "";
   const appendQuery = (url, qs) => {
     if (!qs) return url;
     return url + (url.includes("?") ? "&" : "?") + qs;
   };
   const withAuth = url => appendQuery(url, authParam);
+  const withEntry = url => appendQuery(url, entryParam);
 
   const encodedName = encodeURIComponent(FILENAME);
   const encodedToken = encodeURIComponent(TOKEN);
-  const DIRECT_URL = withAuth("/dl/" + encodedToken + "/" + encodedName + "?inline=1");
-  const META_URL = withAuth("/meta/" + encodedToken);
-  const OSUBS_URL = withAuth("/osubs/" + encodedToken);
+  const DIRECT_URL = ENTRY_PATH
+    ? withAuth("/dl-entry/" + encodedToken + "?path=" + encodeURIComponent(ENTRY_PATH) + "&inline=1")
+    : withAuth("/dl/" + encodedToken + "/" + encodedName + "?inline=1");
+  const META_URL = withAuth(withEntry("/meta/" + encodedToken));
+  const OSUBS_URL = withAuth(withEntry("/osubs/" + encodedToken));
   const PREVIEW_BASE = "/preview/" + encodedToken;
   const STREAM_BASE = "/stream/" + encodedToken;
   const ROOM_URL = "/room/" + encodedToken;
@@ -29,6 +36,19 @@ export const WATCH_PLAYER_JS = `(() => {
   const M3U_URL = withAuth("/m3u/" + encodedToken + "/" + encodedName + ".m3u");
   const RPC_BRIDGE_URL = "http://127.0.0.1:6489/rpc";
   const RPC_SAME_ORIGIN_URL = "/rpc-local/" + encodedToken;
+
+  const dlCircleBtn = document.getElementById("dlCircleBtn");
+  const backExplorerBtn = document.getElementById("backExplorerBtn");
+  if (ENTRY_PATH) {
+    if (dlCircleBtn) {
+      dlCircleBtn.href = withAuth("/dl-entry/" + encodedToken + "?path=" + encodeURIComponent(ENTRY_PATH));
+      dlCircleBtn.setAttribute("download", FILENAME);
+    }
+    if (backExplorerBtn) {
+      backExplorerBtn.href = withAuth("/watch/" + encodedToken);
+      backExplorerBtn.style.display = "inline-flex";
+    }
+  }
 
   const getOrCreateViewerId = () => {
     const valid = /^[A-Za-z0-9_-]{8,48}$/;
@@ -688,12 +708,12 @@ export const WATCH_PLAYER_JS = `(() => {
       if (useStreamEndpoint || currentAudioIdx !== 0 || /\\.(flac|alac|wma|aiff)$/i.test(FILENAME)) {
         useStreamEndpoint = true;
         streamOffset = targetSec;
-        const url = withAuth(STREAM_BASE + "?audioOnly=1&a=" + currentAudioIdx + "&t=" + targetSec.toFixed(2));
+        const url = withAuth(withEntry(STREAM_BASE + "?audioOnly=1&a=" + currentAudioIdx + "&t=" + targetSec.toFixed(2)));
         showOsd("Cargando audio...");
         player.src = url;
       } else {
         streamOffset = 0;
-        if (!player.getAttribute("src") || !player.src.includes("/dl/")) {
+        if (!player.getAttribute("src") || !player.src.includes("/dl")) {
           player.src = DIRECT_URL;
         }
         if (targetSec > 0 && Number.isFinite(player.duration)) player.currentTime = targetSec;
@@ -706,7 +726,7 @@ export const WATCH_PLAYER_JS = `(() => {
 
     if (!useStreamEndpoint && !forceCompatH264 && currentQuality === "orig" && currentAudioIdx === 0) {
       streamOffset = 0;
-      if (!player.getAttribute("src") || !player.src.includes("/dl/")) {
+      if (!player.getAttribute("src") || !player.src.includes("/dl")) {
         showOsd("Cargando...");
         player.src = DIRECT_URL;
       }
@@ -725,7 +745,7 @@ export const WATCH_PLAYER_JS = `(() => {
     streamOffset = targetSec;
     const compatFlag = forceCompatH264 ? "&compat=1" : "";
     const qFlag = currentQuality !== "orig" ? ("&q=" + encodeURIComponent(currentQuality)) : "";
-    const url = withAuth(STREAM_BASE + "?a=" + currentAudioIdx + "&t=" + targetSec.toFixed(2) + compatFlag + qFlag);
+    const url = withAuth(withEntry(STREAM_BASE + "?a=" + currentAudioIdx + "&t=" + targetSec.toFixed(2) + compatFlag + qFlag));
     showOsd(currentQuality !== "orig" ? ("Streaming " + currentQuality + "...") : (forceCompatH264 ? "Transcodificando H.264 HQ..." : "Sincronizando stream..."));
     player.src = url;
     player.playbackRate = currentRate;
@@ -2380,6 +2400,9 @@ export const WATCH_PLAYER_JS = `(() => {
       player.style.display = "none";
       const wrap = document.createElement("div");
       wrap.className = "doc-viewer zip-viewer";
+      const shell = document.createElement("div");
+      shell.className = "exp-shell";
+
       const card = document.createElement("div");
       card.className = "gal-card exp-card";
       card.innerHTML =
@@ -2397,6 +2420,10 @@ export const WATCH_PLAYER_JS = `(() => {
             '<button type="button" class="exp-nav-btn" data-act="up" title="Subir carpeta" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>' +
           '</div>' +
           '<div class="exp-crumbs"></div>' +
+          '<div class="exp-view-toggle">' +
+            '<button type="button" class="exp-nav-btn" data-view="list" title="Vista de lista"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg></button>' +
+            '<button type="button" class="exp-nav-btn" data-view="grid" title="Vista de iconos grandes"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>' +
+          '</div>' +
         '</div>' +
         '<div class="exp-colhead">' +
           '<label class="exp-chk-wrap" title="Seleccionar o deseleccionar todo en esta vista"><input type="checkbox" class="exp-chk exp-master-chk" /></label>' +
@@ -2406,21 +2433,44 @@ export const WATCH_PLAYER_JS = `(() => {
         '</div>' +
         '<div class="zip-list exp-list"></div>';
 
+      const vidAside = document.createElement("aside");
+      vidAside.className = "exp-videos-aside";
+      vidAside.style.display = "none";
+      vidAside.innerHTML =
+        '<div class="vid-aside-head">' +
+          '<span class="vid-aside-title">Vídeos</span>' +
+          '<div class="exp-view-toggle">' +
+            '<button type="button" class="vid-mode-btn" data-vmode="list" title="Lista minimalista"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></button>' +
+            '<button type="button" class="vid-mode-btn" data-vmode="posters" title="Carátulas de películas"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="10" rx="1"/><rect x="14" y="3" width="7" height="10" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/><rect x="14" y="16" width="7" height="5" rx="1"/></svg></button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="vid-aside-body"></div>';
+
       card.querySelector(".gal-name").textContent = FILENAME;
       const dlZipBtn = card.querySelector(".exp-dl-zip-btn");
       const metaEl = card.querySelector(".gal-meta");
       const listEl = card.querySelector(".exp-list");
+      const colHeadEl = card.querySelector(".exp-colhead");
       const searchInput = card.querySelector(".gal-search");
       const backBtn = card.querySelector('[data-act="back"]');
       const fwdBtn = card.querySelector('[data-act="fwd"]');
       const upBtn = card.querySelector('[data-act="up"]');
+      const listViewBtn = card.querySelector('[data-view="list"]');
+      const gridViewBtn = card.querySelector('[data-view="grid"]');
       const crumbsEl = card.querySelector(".exp-crumbs");
       const masterChk = card.querySelector(".exp-master-chk");
+      const vidAsideTitle = vidAside.querySelector(".vid-aside-title");
+      const vidAsideBody = vidAside.querySelector(".vid-aside-body");
+      const vidListBtn = vidAside.querySelector('[data-vmode="list"]');
+      const vidPostersBtn = vidAside.querySelector('[data-vmode="posters"]');
+
       const FULL_ZIP_URL = withAuth("/dl/" + encodedToken + "/" + encodedName + "?download=1");
       const DL_ENTRY_BASE = "/dl-entry/" + encodedToken;
       const DL_ZIP_POST = withAuth("/dl-zip/" + encodedToken);
 
-      wrap.appendChild(card);
+      shell.appendChild(card);
+      shell.appendChild(vidAside);
+      wrap.appendChild(shell);
       viewerPanel.appendChild(wrap);
 
       const fmtSize = bytes => {
@@ -2431,11 +2481,56 @@ export const WATCH_PLAYER_JS = `(() => {
         return b + " B";
       };
 
-      const folderSvg = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2Z"/></svg>';
-      const fileSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+      const VIDEO_FILE_RE = /\\.(mp4|webm|mov|m4v|mkv|ogv|avi|ts|m2ts|wmv|flv)$/i;
+      const AUDIO_FILE_RE = /\\.(flac|wav|mp3|ogg|opus|m4a|aac|alac|aiff|wma)$/i;
+      const IMAGE_FILE_RE = /\\.(png|jpe?g|gif|webp|avif|svg|bmp|ico|heic|heif|tiff?|cr2|cr3|nef|arw|dng)$/i;
+      const SUB_FILE_RE = /\\.(srt|vtt|ass|ssa|sub)$/i;
+      const DOC_FILE_RE = /\\.(pdf|docx?|odt|rtf|pptx?|xlsx?)$/i;
+      const CODE_FILE_RE = /\\.(txt|md|json|jsx?|tsx?|py|rs|go|c|cpp|h|cs|java|html|css|scss|xml|ya?ml|toml|ini|cfg|conf|log|sh|ps1|bat|sql|csv|nfo)$/i;
+      const ARCHIVE_FILE_RE = /\\.(zip|rar|7z|tar|gz|bz2|xz)$/i;
+      const EXEC_FILE_RE = /\\.(exe|msi|dmg|pkg|deb|rpm|iso|apk|appimage)$/i;
+
+      const buildTypeSvg = (type, sz) => {
+        const s = String(sz);
+        if (type === "folder") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2Z"/></svg>';
+        if (type === "video") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>';
+        if (type === "audio") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+        if (type === "image") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.5" cy="8.5" r="1.5" fill="currentColor" stroke="none"/><path d="m21 15-5-5L5 21"/></svg>';
+        if (type === "sub") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="14" y1="12" x2="18" y2="12"/><line x1="6" y1="16" x2="14" y2="16"/></svg>';
+        if (type === "doc") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>';
+        if (type === "code") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>';
+        if (type === "archive") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><path d="M10 8h4M10 12h4M10 16h4"/></svg>';
+        if (type === "exec") return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>';
+        return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+      };
+
+      const classifyFileType = name => {
+        if (VIDEO_FILE_RE.test(name)) return { type: "video", playable: true };
+        if (AUDIO_FILE_RE.test(name)) return { type: "audio", playable: true };
+        if (IMAGE_FILE_RE.test(name)) return { type: "image", playable: false };
+        if (SUB_FILE_RE.test(name)) return { type: "sub", playable: false };
+        if (DOC_FILE_RE.test(name)) return { type: "doc", playable: false };
+        if (CODE_FILE_RE.test(name)) return { type: "code", playable: false };
+        if (ARCHIVE_FILE_RE.test(name)) return { type: "archive", playable: false };
+        if (EXEC_FILE_RE.test(name)) return { type: "exec", playable: false };
+        return { type: "file", playable: false };
+      };
+
       const dlRowSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13"/><path d="m6 11 6 6 6-6"/><path d="M5 20h14"/></svg>';
+      const miniPlaySvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7-11-7Z"/></svg>';
+      const openEntryInPlayer = relPath => {
+        window.location.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(relPath));
+      };
+
+      let viewMode = "list";
+      try { if (localStorage.getItem("dp2p_exp_view") === "grid") viewMode = "grid"; } catch {}
+      let vidAsideMode = "list";
+      try { if (localStorage.getItem("dp2p_vid_view") === "posters") vidAsideMode = "posters"; } catch {}
 
       let allFiles = [];
+      let videoFiles = [];
+      let postersMap = null;
+      let postersLoading = false;
       const selectedPaths = new Set();
 
       const submitSelectiveZip = paths => {
@@ -2466,6 +2561,127 @@ export const WATCH_PLAYER_JS = `(() => {
         submitSelectiveZip(Array.from(selectedPaths));
       };
 
+      const syncViewModeBtns = () => {
+        listViewBtn.classList.toggle("active", viewMode === "list");
+        gridViewBtn.classList.toggle("active", viewMode === "grid");
+        colHeadEl.style.display = viewMode === "list" ? "grid" : "none";
+        listEl.classList.toggle("grid-view", viewMode === "grid");
+      };
+
+      const renderVideoAside = () => {
+        if (!videoFiles.length) {
+          vidAside.style.display = "none";
+          return;
+        }
+        vidAside.style.display = "flex";
+        vidAsideTitle.textContent = "Vídeos (" + videoFiles.length + ")";
+        vidListBtn.classList.toggle("active", vidAsideMode === "list");
+        vidPostersBtn.classList.toggle("active", vidAsideMode === "posters");
+        vidAsideBody.innerHTML = "";
+
+        if (vidAsideMode === "posters") {
+          if (!postersMap && !postersLoading) {
+            postersLoading = true;
+            const loading = document.createElement("div");
+            loading.className = "vid-aside-status";
+            loading.textContent = "Buscando carátulas...";
+            vidAsideBody.appendChild(loading);
+            fetch(withAuth(PREVIEW_BASE + "?kind=posters"))
+              .then(resp => resp.json())
+              .then(d => {
+                postersMap = (d && d.posters) ? d.posters : {};
+                postersLoading = false;
+                renderVideoAside();
+              })
+              .catch(() => {
+                postersMap = {};
+                postersLoading = false;
+                renderVideoAside();
+              });
+            return;
+          }
+          if (postersLoading) {
+            const loading = document.createElement("div");
+            loading.className = "vid-aside-status";
+            loading.textContent = "Buscando carátulas...";
+            vidAsideBody.appendChild(loading);
+            return;
+          }
+
+          const withPoster = [];
+          const withoutPoster = [];
+          for (const vf of videoFiles) {
+            const info = postersMap ? postersMap[vf.path] : null;
+            if (info && info.posterUrl) withPoster.push({ vf, info });
+            else withoutPoster.push({ vf, info });
+          }
+
+          if (withPoster.length > 0) {
+            const pGrid = document.createElement("div");
+            pGrid.className = "vid-poster-grid";
+            for (const item of withPoster) {
+              const a = document.createElement("a");
+              a.className = "vid-poster-card";
+              a.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(item.vf.path));
+              a.title = item.vf.name;
+              const img = document.createElement("img");
+              img.src = item.info.posterUrl;
+              img.alt = item.info.title || item.vf.name;
+              img.loading = "lazy";
+              const cap = document.createElement("div");
+              cap.className = "vid-poster-cap";
+              cap.textContent = item.info.title || item.vf.name.replace(VIDEO_FILE_RE, "");
+              a.appendChild(img);
+              a.appendChild(cap);
+              pGrid.appendChild(a);
+            }
+            vidAsideBody.appendChild(pGrid);
+          }
+
+          if (withoutPoster.length > 0) {
+            if (withPoster.length > 0) {
+              const sepLabel = document.createElement("div");
+              sepLabel.className = "vid-aside-sub";
+              sepLabel.textContent = "Otros vídeos";
+              vidAsideBody.appendChild(sepLabel);
+            }
+            for (const item of withoutPoster) {
+              const a = document.createElement("a");
+              a.className = "vid-min-item";
+              a.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(item.vf.path));
+              a.title = item.vf.name;
+              a.innerHTML = '<span class="vid-min-play">' + miniPlaySvg + '</span><span class="vid-min-name"></span><span class="vid-min-sz"></span>';
+              a.querySelector(".vid-min-name").textContent = item.vf.name.replace(VIDEO_FILE_RE, "");
+              a.querySelector(".vid-min-sz").textContent = fmtSize(item.vf.size);
+              vidAsideBody.appendChild(a);
+            }
+          }
+          return;
+        }
+
+        for (const vf of videoFiles) {
+          const a = document.createElement("a");
+          a.className = "vid-min-item";
+          a.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(vf.path));
+          a.title = vf.name;
+          a.innerHTML = '<span class="vid-min-play">' + miniPlaySvg + '</span><span class="vid-min-name"></span><span class="vid-min-sz"></span>';
+          a.querySelector(".vid-min-name").textContent = vf.name.replace(VIDEO_FILE_RE, "");
+          a.querySelector(".vid-min-sz").textContent = fmtSize(vf.size);
+          vidAsideBody.appendChild(a);
+        }
+      };
+
+      vidListBtn.onclick = () => {
+        vidAsideMode = "list";
+        try { localStorage.setItem("dp2p_vid_view", "list"); } catch {}
+        renderVideoAside();
+      };
+      vidPostersBtn.onclick = () => {
+        vidAsideMode = "posters";
+        try { localStorage.setItem("dp2p_vid_view", "posters"); } catch {}
+        renderVideoAside();
+      };
+
       try {
         const r = await fetch(withAuth(PREVIEW_BASE + "?kind=zip"));
         const data = await r.json();
@@ -2477,6 +2693,11 @@ export const WATCH_PLAYER_JS = `(() => {
             size: Number(en.size) || 0
           }));
         allFiles.forEach(f => selectedPaths.add(f.path));
+
+        videoFiles = allFiles
+          .filter(f => VIDEO_FILE_RE.test(f.path))
+          .map(f => ({ name: f.path.split("/").pop() || f.path, path: f.path, size: f.size }))
+          .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
 
         const makeDirNode = (name, pathStr) => ({
           name,
@@ -2507,7 +2728,6 @@ export const WATCH_PLAYER_JS = `(() => {
           cur.files.push({ name: parts[parts.length - 1], path: f.path, size: f.size });
         }
 
-        // If everything is inside a single top-level folder, start inside it cleanly
         let baseRoot = rootNode;
         if (rootNode.files.length === 0 && rootNode.dirs.size === 1) {
           baseRoot = Array.from(rootNode.dirs.values())[0];
@@ -2555,6 +2775,7 @@ export const WATCH_PLAYER_JS = `(() => {
         };
 
         const renderExplorer = () => {
+          syncViewModeBtns();
           const curRel = navHistory[navIndex] || "";
           const curNode = getNodeByRel(curRel);
           const q = (searchInput.value || "").trim().toLowerCase();
@@ -2604,8 +2825,8 @@ export const WATCH_PLAYER_JS = `(() => {
               }))
               .slice(0, 500);
           } else {
-            visibleDirs = Array.from(curNode.dirs.values()).sort((a, b) => a.name.localeCompare(b.name));
-            visibleFiles = curNode.files.slice().sort((a, b) => a.name.localeCompare(b.name));
+            visibleDirs = Array.from(curNode.dirs.values()).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+            visibleFiles = curNode.files.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
           }
 
           const scopeFiles = q ? visibleFiles : curNode.descendantFiles;
@@ -2621,15 +2842,13 @@ export const WATCH_PLAYER_JS = `(() => {
             renderExplorer();
           };
 
-          for (const d of visibleDirs) {
-            const row = document.createElement("div");
-            row.className = "exp-row exp-dir-row";
+          const isGrid = viewMode === "grid";
 
+          for (const d of visibleDirs) {
             let dSel = 0;
             for (const df of d.descendantFiles) {
               if (selectedPaths.has(df.path)) dSel++;
             }
-
             const chkWrap = document.createElement("label");
             chkWrap.className = "exp-chk-wrap";
             chkWrap.onclick = e => e.stopPropagation();
@@ -2645,45 +2864,72 @@ export const WATCH_PLAYER_JS = `(() => {
             };
             chkWrap.appendChild(chk);
 
-            const nameCell = document.createElement("div");
-            nameCell.className = "exp-name-cell";
-            const ico = document.createElement("span");
-            ico.className = "exp-ico folder";
-            ico.innerHTML = folderSvg;
-            const nm = document.createElement("span");
-            nm.className = "exp-name";
-            nm.textContent = d.name;
-            const cnt = document.createElement("span");
-            cnt.className = "exp-subcount";
-            cnt.textContent = d.descendantFiles.length + (d.descendantFiles.length === 1 ? " elemento" : " elementos");
-            nameCell.appendChild(ico);
-            nameCell.appendChild(nm);
-            nameCell.appendChild(cnt);
-
-            const szCell = document.createElement("span");
-            szCell.className = "zip-sz";
-            szCell.textContent = fmtSize(d.totalSize);
-
-            const actCell = document.createElement("span");
-            actCell.className = "exp-act-cell";
-
-            row.appendChild(chkWrap);
-            row.appendChild(nameCell);
-            row.appendChild(szCell);
-            row.appendChild(actCell);
-            row.onclick = () => {
+            const openDir = () => {
               const nextRel = curRel ? (curRel + "/" + d.name) : d.name;
               navigateTo(nextRel);
             };
-            listEl.appendChild(row);
+
+            if (isGrid) {
+              const tile = document.createElement("div");
+              tile.className = "exp-tile exp-dir-row";
+              const top = document.createElement("div");
+              top.className = "exp-tile-top";
+              top.appendChild(chkWrap);
+              const ico = document.createElement("div");
+              ico.className = "exp-tile-ico exp-ico t-folder";
+              ico.innerHTML = buildTypeSvg("folder", 44);
+              const nm = document.createElement("div");
+              nm.className = "exp-tile-name";
+              nm.textContent = d.name;
+              nm.title = d.name;
+              const sub = document.createElement("div");
+              sub.className = "exp-tile-sub";
+              sub.textContent = d.descendantFiles.length + " · " + fmtSize(d.totalSize);
+              tile.appendChild(top);
+              tile.appendChild(ico);
+              tile.appendChild(nm);
+              tile.appendChild(sub);
+              tile.onclick = openDir;
+              listEl.appendChild(tile);
+            } else {
+              const row = document.createElement("div");
+              row.className = "exp-row exp-dir-row";
+              const nameCell = document.createElement("div");
+              nameCell.className = "exp-name-cell";
+              const ico = document.createElement("span");
+              ico.className = "exp-ico t-folder";
+              ico.innerHTML = buildTypeSvg("folder", 17);
+              const nm = document.createElement("span");
+              nm.className = "exp-name";
+              nm.textContent = d.name;
+              const cnt = document.createElement("span");
+              cnt.className = "exp-subcount";
+              cnt.textContent = d.descendantFiles.length + (d.descendantFiles.length === 1 ? " elemento" : " elementos");
+              nameCell.appendChild(ico);
+              nameCell.appendChild(nm);
+              nameCell.appendChild(cnt);
+
+              const szCell = document.createElement("span");
+              szCell.className = "zip-sz";
+              szCell.textContent = fmtSize(d.totalSize);
+
+              const actCell = document.createElement("span");
+              actCell.className = "exp-act-cell";
+
+              row.appendChild(chkWrap);
+              row.appendChild(nameCell);
+              row.appendChild(szCell);
+              row.appendChild(actCell);
+              row.onclick = openDir;
+              listEl.appendChild(row);
+            }
           }
 
           for (const f of visibleFiles) {
-            const row = document.createElement("div");
-            row.className = "exp-row";
-
+            const ft = classifyFileType(f.name);
             const chkWrap = document.createElement("label");
             chkWrap.className = "exp-chk-wrap";
+            chkWrap.onclick = e => e.stopPropagation();
             const chk = document.createElement("input");
             chk.type = "checkbox";
             chk.className = "exp-chk";
@@ -2695,24 +2941,6 @@ export const WATCH_PLAYER_JS = `(() => {
             };
             chkWrap.appendChild(chk);
 
-            const nameCell = document.createElement("div");
-            nameCell.className = "exp-name-cell";
-            const ico = document.createElement("span");
-            ico.className = "exp-ico file";
-            ico.innerHTML = fileSvg;
-            const nm = document.createElement("span");
-            nm.className = "exp-name";
-            nm.textContent = f.name;
-            nm.title = f.path;
-            nameCell.appendChild(ico);
-            nameCell.appendChild(nm);
-
-            const szCell = document.createElement("span");
-            szCell.className = "zip-sz";
-            szCell.textContent = fmtSize(f.size);
-
-            const actCell = document.createElement("span");
-            actCell.className = "exp-act-cell";
             const dlA = document.createElement("a");
             dlA.className = "exp-dl-btn";
             dlA.href = withAuth(DL_ENTRY_BASE + "?path=" + encodeURIComponent(f.path));
@@ -2720,13 +2948,60 @@ export const WATCH_PLAYER_JS = `(() => {
             dlA.title = "Descargar archivo individual";
             dlA.innerHTML = dlRowSvg;
             dlA.onclick = e => e.stopPropagation();
-            actCell.appendChild(dlA);
 
-            row.appendChild(chkWrap);
-            row.appendChild(nameCell);
-            row.appendChild(szCell);
-            row.appendChild(actCell);
-            listEl.appendChild(row);
+            if (isGrid) {
+              const tile = document.createElement("div");
+              tile.className = "exp-tile" + (ft.playable ? " playable" : "");
+              const top = document.createElement("div");
+              top.className = "exp-tile-top";
+              top.appendChild(chkWrap);
+              top.appendChild(dlA);
+              const ico = document.createElement("div");
+              ico.className = "exp-tile-ico exp-ico t-" + ft.type;
+              ico.innerHTML = buildTypeSvg(ft.type, 42);
+              const nm = document.createElement("div");
+              nm.className = "exp-tile-name";
+              nm.textContent = f.name;
+              nm.title = ft.playable ? (f.name + " (clic para reproducir)") : f.path;
+              const sub = document.createElement("div");
+              sub.className = "exp-tile-sub";
+              sub.textContent = fmtSize(f.size);
+              tile.appendChild(top);
+              tile.appendChild(ico);
+              tile.appendChild(nm);
+              tile.appendChild(sub);
+              if (ft.playable) tile.onclick = () => openEntryInPlayer(f.path);
+              listEl.appendChild(tile);
+            } else {
+              const row = document.createElement("div");
+              row.className = "exp-row" + (ft.playable ? " playable" : "");
+              const nameCell = document.createElement("div");
+              nameCell.className = "exp-name-cell";
+              const ico = document.createElement("span");
+              ico.className = "exp-ico t-" + ft.type;
+              ico.innerHTML = buildTypeSvg(ft.type, 17);
+              const nm = document.createElement("span");
+              nm.className = "exp-name";
+              nm.textContent = f.name;
+              nm.title = ft.playable ? (f.name + " (clic para reproducir)") : f.path;
+              nameCell.appendChild(ico);
+              nameCell.appendChild(nm);
+
+              const szCell = document.createElement("span");
+              szCell.className = "zip-sz";
+              szCell.textContent = fmtSize(f.size);
+
+              const actCell = document.createElement("span");
+              actCell.className = "exp-act-cell";
+              actCell.appendChild(dlA);
+
+              row.appendChild(chkWrap);
+              row.appendChild(nameCell);
+              row.appendChild(szCell);
+              row.appendChild(actCell);
+              if (ft.playable) row.onclick = () => openEntryInPlayer(f.path);
+              listEl.appendChild(row);
+            }
           }
 
           if (visibleDirs.length === 0 && visibleFiles.length === 0) {
@@ -2740,16 +3015,10 @@ export const WATCH_PLAYER_JS = `(() => {
         };
 
         backBtn.onclick = () => {
-          if (navIndex > 0) {
-            navIndex--;
-            renderExplorer();
-          }
+          if (navIndex > 0) { navIndex--; renderExplorer(); }
         };
         fwdBtn.onclick = () => {
-          if (navIndex < navHistory.length - 1) {
-            navIndex++;
-            renderExplorer();
-          }
+          if (navIndex < navHistory.length - 1) { navIndex++; renderExplorer(); }
         };
         upBtn.onclick = () => {
           const curRel = navHistory[navIndex] || "";
@@ -2758,8 +3027,19 @@ export const WATCH_PLAYER_JS = `(() => {
           parts.pop();
           navigateTo(parts.join("/"));
         };
+        listViewBtn.onclick = () => {
+          viewMode = "list";
+          try { localStorage.setItem("dp2p_exp_view", "list"); } catch {}
+          renderExplorer();
+        };
+        gridViewBtn.onclick = () => {
+          viewMode = "grid";
+          try { localStorage.setItem("dp2p_exp_view", "grid"); } catch {}
+          renderExplorer();
+        };
         searchInput.oninput = () => renderExplorer();
         renderExplorer();
+        renderVideoAside();
       } catch {
         metaEl.textContent = "Archivo ZIP listo para descargar (" + FILE_SIZE + ")";
       }
@@ -3639,9 +3919,229 @@ export function renderWatchPlayerHtml(params: {
   }
   .zip-path { font-family: ui-monospace, Consolas, monospace; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .zip-sz { color: #94a3b8; flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 12px; }
-  .exp-card { width: min(960px, 96vw); }
+  .exp-shell {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 20px;
+    width: min(1260px, 96vw);
+    height: calc(100vh - 52px);
+  }
+  .exp-card { flex: 1; min-width: 0; width: auto; height: 100%; }
   .exp-title-wrap { min-width: 0; flex: 1; }
   .exp-dl-zip-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .exp-view-toggle { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .exp-nav-btn.active { background: rgba(88,101,242,0.32); border-color: rgba(88,101,242,0.7); color: #fff; }
+  .exp-list.grid-view {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+    gap: 10px;
+    padding: 12px;
+    align-content: start;
+  }
+  .exp-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 8px 12px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.06);
+    gap: 6px;
+    transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+  }
+  .exp-tile:hover { background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.14); }
+  .exp-tile.playable, .exp-row.playable { cursor: pointer; }
+  .exp-row.playable:hover .exp-name { color: #38bdf8; }
+  .exp-tile-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 26px;
+  }
+  .exp-tile-ico { margin: 4px 0 2px; }
+  .exp-tile-name {
+    width: 100%;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 500;
+    color: #f1f5f9;
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+  }
+  .exp-tile-sub {
+    font-size: 11px;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+  }
+  .exp-ico.t-folder { color: #f59e0b; }
+  .exp-ico.t-video { color: #38bdf8; }
+  .exp-ico.t-audio { color: #a78bfa; }
+  .exp-ico.t-image { color: #34d399; }
+  .exp-ico.t-sub { color: #fbbf24; }
+  .exp-ico.t-doc { color: #f87171; }
+  .exp-ico.t-code { color: #60a5fa; }
+  .exp-ico.t-archive { color: #fb923c; }
+  .exp-ico.t-exec { color: #f472b6; }
+  .exp-ico.t-file { color: #94a3b8; }
+  .exp-videos-aside {
+    width: 276px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 0 6px 18px;
+    border-left: 1px solid rgba(255,255,255,0.08);
+    overflow: hidden;
+  }
+  .vid-aside-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 2px 12px;
+  }
+  .vid-aside-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.62);
+  }
+  .vid-mode-btn {
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: rgba(255,255,255,0.52);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .vid-mode-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
+  .vid-mode-btn.active { color: #f59e0b; background: rgba(245,158,11,0.14); }
+  .vid-aside-body {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-right: 4px;
+  }
+  .vid-aside-status {
+    padding: 16px 4px;
+    font-size: 12px;
+    color: rgba(255,255,255,0.48);
+  }
+  .vid-aside-sub {
+    margin: 12px 2px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(255,255,255,0.42);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .vid-min-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 6px;
+    border-radius: 6px;
+    text-decoration: none;
+    color: rgba(255,255,255,0.82);
+    font-size: 12.5px;
+    transition: background 110ms ease, color 110ms ease;
+  }
+  .vid-min-item:hover { background: rgba(255,255,255,0.06); color: #fff; }
+  .vid-min-play {
+    color: rgba(56,189,248,0.8);
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .vid-min-item:hover .vid-min-play { color: #f59e0b; }
+  .vid-min-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .vid-min-sz {
+    font-size: 11px;
+    color: rgba(255,255,255,0.42);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .vid-poster-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .vid-poster-card {
+    position: relative;
+    aspect-ratio: 2 / 3;
+    border-radius: 8px;
+    overflow: hidden;
+    text-decoration: none;
+    background: rgba(255,255,255,0.05);
+    display: block;
+  }
+  .vid-poster-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 180ms ease;
+  }
+  .vid-poster-card:hover img { transform: scale(1.05); }
+  .vid-poster-cap {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 20px 7px 6px;
+    background: linear-gradient(to top, rgba(0,0,0,0.92), rgba(0,0,0,0));
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .back-explorer {
+    position: absolute;
+    top: 18px;
+    left: 22px;
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(14, 15, 20, 0.72);
+    backdrop-filter: blur(8px);
+    color: rgba(255,255,255,0.9);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+    z-index: 6;
+    transition: opacity 220ms ease, background 120ms ease, color 120ms ease;
+  }
+  .back-explorer:hover { background: rgba(245,158,11,0.92); color: #111; }
+  .stage.idle .back-explorer,
+  .stage.sync-mode .back-explorer { opacity: 0; pointer-events: none; }
+  @media (max-width: 900px) {
+    .exp-shell { flex-direction: column; }
+    .exp-videos-aside { width: 100%; max-height: 220px; border-left: none; border-top: 1px solid rgba(255,255,255,0.08); padding: 10px 0 0; }
+  }
   .exp-nav {
     display: flex;
     align-items: center;
@@ -4071,6 +4571,10 @@ export function renderWatchPlayerHtml(params: {
     <div id="watchApp" data-token="${safeToken}" data-filename="${safeTitle}" data-filesize="${safeSize}" data-kind="${safeKind}" style="display:none"></div>
     <input id="subFileInput" type="file" accept=".srt,.vtt,.ass,.ssa" style="display:none">
     <div class="osd" id="statusPill"></div>
+    <a class="back-explorer" id="backExplorerBtn" href="#" title="Volver al explorador">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+      <span>Explorador</span>
+    </a>
     <div class="viewer-panel" id="viewerPanel"></div>
     <div class="resume-pill" id="resumePill">
       <button class="resume-btn" id="resumeBtn" type="button">Reanudar</button>
@@ -4157,7 +4661,7 @@ export function renderWatchPlayerHtml(params: {
           <button class="icon-btn" id="nativeBtn" type="button" title="Abrir en reproductor nativo (VLC / mpv)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </button>
-          <a class="icon-btn dl-circle-btn" href="${escapeHtml(rawDownloadUrl)}" download="${safeTitle}" title="Descargar archivo original">
+          <a class="icon-btn dl-circle-btn" id="dlCircleBtn" href="${escapeHtml(rawDownloadUrl)}" download="${safeTitle}" title="Descargar archivo original">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13"/><path d="m6 11 6 6 6-6"/><path d="M5 20h14"/></svg>
           </a>
           <button class="icon-btn" id="pipBtn" type="button" title="Picture-in-Picture">

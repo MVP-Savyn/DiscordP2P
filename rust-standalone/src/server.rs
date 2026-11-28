@@ -238,6 +238,37 @@ async fn handle_watch_js(method: Method) -> Response {
         .unwrap()
 }
 
+fn resolve_entry_share_view(share: &ShareRecord, entry_param: Option<&str>) -> Option<ShareRecord> {
+    let Some(raw) = entry_param else {
+        return Some(share.clone());
+    };
+    let rel_path = normalize_rel_zip_path(raw)?;
+    let folder_str = share.folder_path.as_deref()?;
+    let root = Path::new(folder_str);
+    let root_name = root.file_name().and_then(|s| s.to_str()).unwrap_or("carpeta");
+    let prefix = format!("{}/", root_name);
+    let sub_rel = rel_path.strip_prefix(&prefix).unwrap_or(&rel_path);
+    let mut abs = root.to_path_buf();
+    for seg in sub_rel.split('/') {
+        abs.push(seg);
+    }
+    let canon_root = std::fs::canonicalize(root).ok()?;
+    let canon_abs = std::fs::canonicalize(&abs).ok()?;
+    if !canon_abs.starts_with(&canon_root) || !canon_abs.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(&canon_abs).ok()?;
+    let filename = rel_path.rsplit('/').next().unwrap_or("archivo").to_string();
+    let mut copy = share.clone();
+    copy.id = format!("{}::{}", share.id, rel_path);
+    copy.filename = filename.clone();
+    copy.size = meta.len();
+    copy.mime_type = infer_mime_type(&filename).to_string();
+    copy.file_path = Some(canon_abs.to_string_lossy().to_string());
+    copy.folder_path = None;
+    Some(copy)
+}
+
 async fn handle_watch_page(
     State(state): State<Arc<AppState>>,
     AxumPath(token): AxumPath<String>,
@@ -262,21 +293,25 @@ async fn handle_watch_page(
         return pin_locked_response(&share, method == Method::HEAD);
     }
 
+    let target_share = match resolve_entry_share_view(&share, query.get("entry").map(|s| s.as_str())) {
+        Some(s) => s,
+        None => return (StatusCode::NOT_FOUND, "Archivo no encontrado.").into_response(),
+    };
     let dl_url = format!(
         "/dl/{}/{}",
         encode_uri_component(&share.token),
-        encode_uri_component(&share.filename)
+        encode_uri_component(&target_share.filename)
     );
-    let viewer_kind = classify_viewer_kind(&share.filename, share.folder_path.is_some());
+    let viewer_kind = classify_viewer_kind(&target_share.filename, target_share.folder_path.is_some());
     let html = WATCH_HTML_TEMPLATE
         .replace("__DP2P_TOKEN__", &escape_html(&share.token))
-        .replace("__DP2P_FILENAME__", &escape_html(&share.filename))
-        .replace("__DP2P_SIZE__", &escape_html(&format_bytes(share.size)))
+        .replace("__DP2P_FILENAME__", &escape_html(&target_share.filename))
+        .replace("__DP2P_SIZE__", &escape_html(&format_bytes(target_share.size)))
         .replace("__DP2P_KIND__", viewer_kind)
         .replace("__DP2P_DL_URL__", &escape_html(&dl_url));
 
     let csp = format!(
-        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:{}; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:{}; img-src 'self' data: blob: https://image.tmdb.org; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         RPC_BRIDGE_PORT
     );
     Response::builder()
@@ -633,6 +668,9 @@ async fn handle_meta(
         )
             .into_response();
     }
+    let Some(share) = resolve_entry_share_view(&share, query.get("entry").map(|s| s.as_str())) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Archivo no encontrado" }))).into_response();
+    };
 
     let viewer_kind = classify_viewer_kind(&share.filename, share.folder_path.is_some());
     if viewer_kind != "video" && viewer_kind != "audio" {
@@ -747,6 +785,9 @@ async fn handle_stream(
     if !verify_share_auth(&state, &headers, &query, &share) {
         return (StatusCode::UNAUTHORIZED, "PIN required").into_response();
     }
+    let Some(share) = resolve_entry_share_view(&share, query.get("entry").map(|s| s.as_str())) else {
+        return (StatusCode::NOT_FOUND, "Archivo no encontrado.").into_response();
+    };
     let Some(ffmpeg) = find_media_binary("ffmpeg") else {
         return (StatusCode::NOT_IMPLEMENTED, "ffmpeg no disponible en el equipo emisor.").into_response();
     };
@@ -968,6 +1009,9 @@ async fn handle_osubs_list(
         )
             .into_response();
     }
+    let Some(share) = resolve_entry_share_view(&share, query.get("entry").map(|s| s.as_str())) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Archivo no encontrado" }))).into_response();
+    };
     let auth_qs = if share.has_pin {
         format!("?auth={}", encode_uri_component(&compute_auth_token(&state, &share)))
     } else {
@@ -1012,6 +1056,9 @@ async fn handle_subs_list(
         )
             .into_response();
     }
+    let Some(share) = resolve_entry_share_view(&share, query.get("entry").map(|s| s.as_str())) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Archivo no encontrado" }))).into_response();
+    };
     let auth_qs = if share.has_pin {
         format!("?auth={}", encode_uri_component(&compute_auth_token(&state, &share)))
     } else {
@@ -1138,6 +1185,9 @@ async fn handle_preview(
         )
             .into_response();
     }
+    let Some(share) = resolve_entry_share_view(&share, query.get("entry").map(|s| s.as_str())) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Archivo no encontrado" }))).into_response();
+    };
     let kind = query.get("kind").map(|s| s.as_str()).unwrap_or("");
     let auth_qs = if share.has_pin {
         format!("&auth={}", encode_uri_component(&compute_auth_token(&state, &share)))
@@ -1197,6 +1247,37 @@ async fn handle_preview(
             }
         }
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "No se pudo inspeccionar el ZIP" }))).into_response();
+    }
+
+    if kind == "posters" {
+        let mut video_paths: Vec<String> = Vec::new();
+        if let Some(ref folder) = share.folder_path {
+            if let Ok(plan) = scan_directory_for_zip(Path::new(folder)) {
+                for e in plan.entries.into_iter().take(5000) {
+                    if is_video_filename(&e.rel_path) {
+                        video_paths.push(e.rel_path);
+                    }
+                }
+            }
+        }
+        let mut posters = serde_json::Map::new();
+        for p in video_paths.into_iter().take(40) {
+            let base = p.rsplit('/').next().unwrap_or(&p).to_string();
+            let info = lookup_tmdb_for_filename(&state, &base).await;
+            posters.insert(
+                p,
+                serde_json::json!({
+                    "title": info.as_ref().map(|i| i.title.clone()).unwrap_or(base),
+                    "posterUrl": info.as_ref().and_then(|i| i.poster_url.clone()),
+                    "epInfo": info.as_ref().and_then(|i| i.ep_info.clone())
+                }),
+            );
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "posters": posters })),
+        )
+            .into_response();
     }
 
     if kind == "text" {
@@ -1519,6 +1600,9 @@ async fn handle_download_entry(
         }
     };
     let content_len = if total_size == 0 { 0 } else { end - start + 1 };
+    let is_inline = query.get("inline").map(|v| v == "1").unwrap_or(false)
+        && (mime.starts_with("video/") || mime.starts_with("audio/") || mime.starts_with("image/") || mime.starts_with("text/") || mime == "application/pdf");
+    let disp = if is_inline { "inline" } else { "attachment" };
     let mut builder = Response::builder()
         .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
         .header(header::CONTENT_TYPE, mime)
@@ -1526,7 +1610,7 @@ async fn handle_download_entry(
         .header(header::CONTENT_LENGTH, content_len.to_string())
         .header(
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii_name, encoded_name),
+            format!("{}; filename=\"{}\"; filename*=UTF-8''{}", disp, ascii_name, encoded_name),
         )
         .header("Access-Control-Allow-Origin", "*")
         .header(header::CACHE_CONTROL, "no-store")

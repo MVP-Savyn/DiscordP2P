@@ -172,6 +172,10 @@ export function getShareMediaSource(share: ShareRecord, localPort: number, inter
         return share.filePath;
     }
     const secParam = internalSecret ? `&_internal=${encodeURIComponent(internalSecret)}` : "";
+    const entryRelPath = (share as ShareRecord & { entryRelPath?: string; }).entryRelPath;
+    if (entryRelPath) {
+        return `http://127.0.0.1:${localPort}/dl-entry/${share.token}?path=${encodeURIComponent(entryRelPath)}&inline=1${secParam}`;
+    }
     return `http://127.0.0.1:${localPort}/dl/${share.token}/${encodeURIComponent(share.filename)}?raw=1${secParam}`;
 }
 

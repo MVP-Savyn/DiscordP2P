@@ -71,6 +71,16 @@ export function parseMediaFilename(filename: string): {
     };
 }
 
+const NON_MOVIE_NAME_RE = /^(?:(?:vid|img|mov|pxl|dji|dsc|mvi|clip|video|rec|recording|grabaci[oó]n|captura|screen[\s_-]*recording|desktop|bandicam|obs|replay|shadowplay|whatsapp[\s_-]*video|untitled|sin[\s_-]*t[ií]tulo|test|prueba)[\s_\-\d]*|\d{4}[\s_-]\d{2}[\s_-]\d{2}(?:[\s_-]\d{2}){0,3}|\d+)$/i;
+
+export function isLikelyNonMovieTitle(cleanTitle: string): boolean {
+    const trimmed = String(cleanTitle || "").trim();
+    if (!trimmed) return true;
+    const letters = trimmed.replace(/[^A-Za-zÀ-ÿ]/g, "");
+    if (letters.length < 3) return true;
+    return NON_MOVIE_NAME_RE.test(trimmed);
+}
+
 export async function lookupTmdbForFilename(filename: string): Promise<TmdbMediaInfo | null> {
     const { cleanTitle, epInfo, mediaType, season, episode, explicitImdbId } = parseMediaFilename(filename);
     if (!cleanTitle && !explicitImdbId) return null;
@@ -86,7 +96,7 @@ export async function lookupTmdbForFilename(filename: string): Promise<TmdbMedia
         episode
     };
 
-    if (!tmdbApiKey || !cleanTitle) return fallback;
+    if (!tmdbApiKey || !cleanTitle || (!explicitImdbId && isLikelyNonMovieTitle(cleanTitle))) return fallback;
 
     const cacheKey = `${mediaType}:${cleanTitle.toLowerCase()}`;
     const existing = tmdbCache.get(cacheKey);
@@ -100,11 +110,17 @@ export async function lookupTmdbForFilename(filename: string): Promise<TmdbMedia
     const task = (async (): Promise<TmdbMediaInfo | null> => {
         const endpoint = mediaType === "tv" ? "search/tv" : "search/movie";
         const viewBase = mediaType === "tv" ? "tv" : "movie";
-        const encodedQuery = encodeURIComponent(cleanTitle);
-        const urls = [
-            `https://api.themoviedb.org/3/${endpoint}?api_key=${encodeURIComponent(tmdbApiKey)}&query=${encodedQuery}&language=es-ES`,
-            `https://api.themoviedb.org/3/${endpoint}?api_key=${encodeURIComponent(tmdbApiKey)}&query=${encodedQuery}&language=en-US`
-        ];
+        const queries = [cleanTitle];
+        const withoutTrailingNum = cleanTitle.replace(/\s+\d{1,2}$/, "").trim();
+        if (withoutTrailingNum && withoutTrailingNum !== cleanTitle && !isLikelyNonMovieTitle(withoutTrailingNum)) {
+            queries.push(withoutTrailingNum);
+        }
+        const urls: string[] = [];
+        for (const q of queries) {
+            const encodedQuery = encodeURIComponent(q);
+            urls.push(`https://api.themoviedb.org/3/${endpoint}?api_key=${encodeURIComponent(tmdbApiKey)}&query=${encodedQuery}&language=es-ES`);
+            urls.push(`https://api.themoviedb.org/3/${endpoint}?api_key=${encodeURIComponent(tmdbApiKey)}&query=${encodedQuery}&language=en-US`);
+        }
 
         for (const url of urls) {
             try {
