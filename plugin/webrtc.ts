@@ -68,7 +68,8 @@ export class WebRTCSeeder {
         if (this.signalingUrl !== DEFAULT_SIGNALING_URL) {
             params.set("sig", this.signalingUrl);
         }
-        return `${base}/#${params.toString()}`;
+        const sep = /\/p2p$/i.test(base) ? "" : "/";
+        return `${base}${sep}#${params.toString()}`;
     }
 
     async ensureConnected(): Promise<string> {

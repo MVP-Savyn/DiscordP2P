@@ -550,7 +550,9 @@ class DiscordP2PController {
                     this.bridge.registerFile(id, info.file);
                 }
             }
-            const provisionalUrl = `${webrtcBaseUrl.replace(/\/+$/, "")}/#peer=${this.seeder!.getPeerId()}&key=${token}&name=${encodeURIComponent(info.filename)}&size=${info.size}`;
+            const cleanWebrtcBase = webrtcBaseUrl.replace(/\/+$/, "");
+            const webrtcSep = /\/p2p$/i.test(cleanWebrtcBase) ? "" : "/";
+            const provisionalUrl = `${cleanWebrtcBase}${webrtcSep}#peer=${this.seeder!.getPeerId()}&key=${token}&name=${encodeURIComponent(info.filename)}&size=${info.size}`;
             const record = await Native.createShareRecord({
                 id,
                 token,

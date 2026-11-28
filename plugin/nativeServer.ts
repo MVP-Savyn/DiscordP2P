@@ -1850,12 +1850,12 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
             return;
         }
 
-        if (parsed.pathname === "/p2p") {
+        if (parsed.pathname === "/p2p" || parsed.pathname === "/p2p/") {
             res.writeHead(200, {
                 "Content-Type": "text/html; charset=utf-8",
                 "Cache-Control": "no-store"
             });
-            res.end(P2P_RECEIVER_HTML);
+            res.end(req.method === "HEAD" ? undefined : P2P_RECEIVER_HTML);
             return;
         }
 
