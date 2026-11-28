@@ -132,6 +132,20 @@ export async function findMediaBinary(name: "ffmpeg" | "ffprobe"): Promise<strin
                 }
             }
         } catch { /* ignore */ }
+    } else if (process.platform === "darwin") {
+        candidates.push(
+            path.join("/opt/homebrew/bin", exe),
+            path.join("/usr/local/bin", exe),
+            path.join("/opt/local/bin", exe),
+            path.join(os.homedir(), "Library", "Application Support", "DiscordP2P", exe)
+        );
+    } else {
+        candidates.push(
+            path.join("/usr/bin", exe),
+            path.join("/usr/local/bin", exe),
+            path.join(os.homedir(), ".local", "bin", exe),
+            path.join(os.homedir(), ".local", "share", "DiscordP2P", exe)
+        );
     }
     if (process.env.USERPROFILE) {
         candidates.push(path.join(process.env.USERPROFILE, "scoop", "shims", exe));

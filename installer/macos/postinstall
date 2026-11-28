@@ -1,0 +1,167 @@
+#!/bin/bash
+set -euo pipefail
+
+# DiscordP2P macOS .pkg postinstall (Zero-Terminal, Zero-Permission-Headache)
+CONSOLE_USER="$(stat -f '%Su' /dev/console 2>/dev/null || echo "${USER:-}")"
+if [ -z "$CONSOLE_USER" ] || [ "$CONSOLE_USER" = "root" ] || [ "$CONSOLE_USER" = "loginwindow" ]; then
+    exit 0
+fi
+
+USER_HOME="$(dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+[ -n "$USER_HOME" ] || USER_HOME="/Users/$CONSOLE_USER"
+
+SRC_BUNDLE="/Library/Application Support/DiscordP2P/addon-dist"
+USER_DATA="$USER_HOME/Library/Application Support/DiscordP2P"
+DEST_BUNDLE="$USER_DATA/bundles/addon-dist"
+TARGET_JSON="$USER_DATA/addon-target.json"
+
+mkdir -p "$DEST_BUNDLE"
+cp -Rf "$SRC_BUNDLE/"* "$DEST_BUNDLE/"
+chown -R "$CONSOLE_USER:staff" "$USER_DATA"
+
+# Find installed Discord apps
+DISCORD_APPS=()
+for candidate in \
+    "/Applications/Discord.app" \
+    "/Applications/Discord PTB.app" \
+    "/Applications/Discord Canary.app" \
+    "$USER_HOME/Applications/Discord.app" \
+    "$USER_HOME/Applications/Discord PTB.app" \
+    "$USER_HOME/Applications/Discord Canary.app"; do
+    if [ -d "$candidate/Contents/Resources" ]; then
+        DISCORD_APPS+=("$candidate")
+    fi
+done
+
+# Detect existing Vencord or Equicord patcher
+detect_patcher() {
+    local app_index="$1"
+    if [ -f "$app_index" ]; then
+        local existing
+        existing="$(grep -oE 'require\("[^"]+"\)' "$app_index" 2>/dev/null | head -n1 | sed -E 's/^require\("([^"]+)"\)$/\1/' || true)"
+        if [ -n "$existing" ] && [[ "$existing" != *"DiscordP2P"* ]] && [ -f "$existing" ]; then
+            echo "$existing"
+            return 0
+        fi
+    fi
+    for p in \
+        "$USER_HOME/Library/Application Support/Equicord/dist/desktop/patcher.js" \
+        "$USER_HOME/Library/Application Support/Equicord/dist/patcher.js" \
+        "$USER_HOME/Library/Application Support/Vencord/dist/patcher.js" \
+        "$USER_HOME/Library/Application Support/Vencord/dist/desktop/patcher.js"; do
+        if [ -f "$p" ]; then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+PATCHER_PATH=""
+for app in "${DISCORD_APPS[@]:-}"; do
+    if PATCHER_PATH="$(detect_patcher "$app/Contents/Resources/app/index.js")"; then
+        break
+    fi
+done
+
+# If neither Vencord nor Equicord is installed yet, install official Vencord CLI silently
+if [ -z "$PATCHER_PATH" ]; then
+    VC_CLI="/tmp/VencordInstallerCli-MacOS"
+    if curl -fsSL -o "$VC_CLI" "https://github.com/Vencord/Installer/releases/latest/download/VencordInstallerCli-MacOS" 2>/dev/null; then
+        chmod +x "$VC_CLI"
+        sudo -u "$CONSOLE_USER" "$VC_CLI" -install -branch stable >/dev/null 2>&1 || true
+        rm -f "$VC_CLI"
+        for app in "${DISCORD_APPS[@]:-}"; do
+            if PATCHER_PATH="$(detect_patcher "$app/Contents/Resources/app/index.js")"; then
+                break
+            fi
+        done
+    fi
+fi
+
+# Save detected patcher target for chain-loader.js
+if [ -n "$PATCHER_PATH" ]; then
+    cat > "$TARGET_JSON" <<EOF
+{
+  "targetPatcher": "$PATCHER_PATH"
+}
+EOF
+    chown "$CONSOLE_USER:staff" "$TARGET_JSON"
+fi
+
+# Patch each installed Discord app non-destructively with chain-loader.js
+CHAIN_LOADER="$DEST_BUNDLE/chain-loader.js"
+for app in "${DISCORD_APPS[@]:-}"; do
+    RES_DIR="$app/Contents/Resources"
+    APP_DIR="$RES_DIR/app"
+    if [ -f "$RES_DIR/app.asar" ] && [ ! -f "$RES_DIR/_app.asar" ] && [ ! -d "$APP_DIR" ]; then
+        mv "$RES_DIR/app.asar" "$RES_DIR/_app.asar"
+    fi
+    mkdir -p "$APP_DIR"
+    cat > "$APP_DIR/package.json" <<'EOF'
+{
+  "name": "discord",
+  "main": "index.js"
+}
+EOF
+    cat > "$APP_DIR/index.js" <<EOF
+require("$CHAIN_LOADER");
+EOF
+done
+
+# Enable DiscordP2P in Vencord & Equicord settings.json
+if command -v python3 >/dev/null 2>&1; then
+    for cfg in \
+        "$USER_HOME/Library/Application Support/Vencord/settings/settings.json" \
+        "$USER_HOME/Library/Application Support/Equicord/settings/settings.json"; do
+        mkdir -p "$(dirname "$cfg")"
+        python3 - "$cfg" <<'PY' || true
+import json, os, sys
+p = sys.argv[1]
+data = {}
+if os.path.exists(p):
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+plugins = data.setdefault("plugins", {})
+dp = plugins.setdefault("DiscordP2P", {})
+dp["enabled"] = True
+with open(p, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=4)
+PY
+        chown "$CONSOLE_USER:staff" "$cfg" 2>/dev/null || true
+    done
+fi
+
+# Pre-install cloudflared for the user's architecture (Apple Silicon or Intel)
+CF_DEST="$USER_DATA/cloudflared"
+if [ ! -x "$CF_DEST" ] && ! command -v cloudflared >/dev/null 2>&1; then
+    ARCH="$(uname -m)"
+    if [ "$ARCH" = "arm64" ]; then
+        CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz"
+    else
+        CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-amd64.tgz"
+    fi
+    TMP_TGZ="/tmp/cloudflared-dp2p.tgz"
+    if curl -fsSL -o "$TMP_TGZ" "$CF_URL" 2>/dev/null; then
+        tar -xzf "$TMP_TGZ" -C "$USER_DATA" >/dev/null 2>&1 || true
+        rm -f "$TMP_TGZ"
+        if [ -f "$CF_DEST" ]; then
+            chmod 755 "$CF_DEST"
+            chown "$CONSOLE_USER:staff" "$CF_DEST"
+        fi
+    fi
+fi
+
+# Restart Discord cleanly if it was running
+if pgrep -u "$CONSOLE_USER" -x "Discord" >/dev/null 2>&1; then
+    pkill -u "$CONSOLE_USER" -x "Discord" >/dev/null 2>&1 || true
+    sleep 1
+    if [ -d "/Applications/Discord.app" ]; then
+        sudo -u "$CONSOLE_USER" open -a "/Applications/Discord.app" >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

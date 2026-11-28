@@ -199,17 +199,22 @@
       <section class="docs-card" id="doc-instalacion">
         <h2>7. Instalación, rutas y plataformas</h2>
         <ul>
-          <li><strong>Windows (disponible):</strong> instala automáticamente el addon sobre <strong>Vencord</strong> / <strong>Equicord</strong> o ejecuta la app portátil <strong>Standalone en Rust</strong> (3,4 MB).</li>
-          <li><strong>macOS y Linux:</strong> instaladores nativos en preparación.</li>
-          <li><strong>Rutas de datos en Windows:</strong>
+          <li><strong>Windows:</strong> ejecuta <code>DiscordP2P-Installer.exe</code> (instala sobre Vencord/Equicord o como app Standalone en Rust de 3,4 MB).</li>
+          <li><strong>macOS (Apple Silicon e Intel, sin terminal):</strong> ejecuta <code>DiscordP2P-macOS-Installer.pkg</code>. El asistente gráfico nativo de macOS gestiona los permisos automáticamente, detecta Vencord/Equicord (o instala Vencord si falta), integra el chain-loader en <code>Discord.app</code> y preinstala <code>cloudflared</code>.</li>
+          <li><strong>Linux (todas las distros):</strong> ejecuta en cualquier distro (Arch, Debian/Ubuntu, Fedora, openSUSE, Flatpak, tarball):
+            <br /><code>curl -fsSL https://mvp-savyn.github.io/DiscordP2P/install.sh | bash</code>
+            <br />También disponibles los paquetes nativos <code>DiscordP2P-Linux.deb</code> y <code>DiscordP2P-Linux.rpm</code>. Para desinstalar: añade <code>-s -- --uninstall</code> al comando <code>curl</code>.
+          </li>
+          <li><strong>Rutas de datos por sistema:</strong>
             <ul>
-              <li>Bundles del addon: <code>%LOCALAPPDATA%\DiscordP2P\bundles\addon-dist</code></li>
-              <li>Manifiestos JSON, logs y binarios auxiliares: <code>%APPDATA%\DiscordP2P</code> y <code>%LOCALAPPDATA%\DiscordP2P</code></li>
+              <li>Windows: <code>%LOCALAPPDATA%\DiscordP2P\bundles\addon-dist</code> y <code>%APPDATA%\DiscordP2P</code></li>
+              <li>macOS: <code>~/Library/Application Support/DiscordP2P/bundles/addon-dist</code></li>
+              <li>Linux: <code>~/.local/share/DiscordP2P/bundles/addon-dist</code> (o <code>$XDG_DATA_HOME/DiscordP2P</code>)</li>
             </ul>
           </li>
         </ul>
         <div class="docs-callout warn">
-          <strong>Tras actualizar el plugin:</strong> cierra Discord por completo (incluyendo el icono de la bandeja del sistema) y vuelve a abrirlo para que Electron recargue el proceso nativo (<code>addon-native.cjs</code>).
+          <strong>Tras instalar o actualizar:</strong> cierra Discord por completo (incluyendo el icono de la bandeja del sistema o <strong>Cmd + Q</strong> en macOS) y vuelve a abrirlo para que Electron recargue <code>addon-native.cjs</code>.
         </div>
       </section>
 

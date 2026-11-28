@@ -523,9 +523,11 @@
      ===================================================================== */
   document.querySelectorAll(".copy-code-btn").forEach(btn => {
     btn.addEventListener("click", async () => {
-      const text = btn.getAttribute("data-copy") || "";
+      const text = btn.getAttribute("data-copy")
+        || (btn.id === "btnCopyLinuxCurl" ? (document.getElementById("linuxCurlCmd")?.textContent || "") : "");
+      if (!text) return;
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(text.trim());
         const prev = btn.textContent;
         btn.textContent = "Copiado";
         setTimeout(() => { btn.textContent = prev; }, 1500);

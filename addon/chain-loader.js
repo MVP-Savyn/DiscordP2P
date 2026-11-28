@@ -7,15 +7,38 @@
 
 const electron = require("electron");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const { app, ipcMain, session } = electron;
 
 const ADDON_DIR = __dirname;
-const LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Local");
-const APP_DATA = process.env.APPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Roaming");
-const TARGET_CONFIG_PATH = path.join(LOCAL_APP_DATA, "DiscordP2P", "addon-target.json");
-const RUNTIME_LOG_PATH = path.join(LOCAL_APP_DATA, "DiscordP2P", "addon-runtime.log");
+const HOME_DIR = os.homedir();
+
+function getDataBaseDir() {
+    if (process.platform === "win32") {
+        return process.env.LOCALAPPDATA || path.join(HOME_DIR, "AppData", "Local");
+    }
+    if (process.platform === "darwin") {
+        return path.join(HOME_DIR, "Library", "Application Support");
+    }
+    return process.env.XDG_DATA_HOME || path.join(HOME_DIR, ".local", "share");
+}
+
+function getConfigBaseDir() {
+    if (process.platform === "win32") {
+        return process.env.APPDATA || path.join(HOME_DIR, "AppData", "Roaming");
+    }
+    if (process.platform === "darwin") {
+        return path.join(HOME_DIR, "Library", "Application Support");
+    }
+    return process.env.XDG_CONFIG_HOME || path.join(HOME_DIR, ".config");
+}
+
+const DATA_BASE = getDataBaseDir();
+const CONFIG_BASE = getConfigBaseDir();
+const TARGET_CONFIG_PATH = path.join(DATA_BASE, "DiscordP2P", "addon-target.json");
+const RUNTIME_LOG_PATH = path.join(DATA_BASE, "DiscordP2P", "addon-runtime.log");
 
 function logRuntime(msg, reset = false) {
     try {
@@ -63,10 +86,22 @@ function resolveOriginalPatcher() {
 
     // Safe fallbacks if the user moved or reinstalled Vencord/Equicord to standard locations
     candidates.push(
-        path.join(APP_DATA, "Equicord", "dist", "desktop", "patcher.js"),
-        path.join(APP_DATA, "Equicord", "dist", "patcher.js"),
-        path.join(APP_DATA, "Vencord", "dist", "patcher.js")
+        path.join(CONFIG_BASE, "Equicord", "dist", "desktop", "patcher.js"),
+        path.join(CONFIG_BASE, "Equicord", "dist", "patcher.js"),
+        path.join(CONFIG_BASE, "Vencord", "dist", "patcher.js"),
+        path.join(CONFIG_BASE, "Vencord", "dist", "desktop", "patcher.js")
     );
+    if (process.platform === "linux") {
+        candidates.push(
+            path.join(HOME_DIR, ".var", "app", "com.discordapp.Discord", "config", "Equicord", "dist", "desktop", "patcher.js"),
+            path.join(HOME_DIR, ".var", "app", "com.discordapp.Discord", "config", "Equicord", "dist", "patcher.js"),
+            path.join(HOME_DIR, ".var", "app", "com.discordapp.Discord", "config", "Vencord", "dist", "patcher.js"),
+            path.join(HOME_DIR, "snap", "discord", "current", ".config", "Equicord", "dist", "desktop", "patcher.js"),
+            path.join(HOME_DIR, "snap", "discord", "current", ".config", "Vencord", "dist", "patcher.js"),
+            "/usr/share/vencord/patcher.js",
+            "/usr/lib/vencord/patcher.js"
+        );
+    }
 
     const selfPath = path.resolve(__filename).toLowerCase();
     for (const c of candidates) {
