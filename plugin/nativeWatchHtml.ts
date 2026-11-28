@@ -3403,6 +3403,21 @@ export function renderWatchPlayerHtml(params: {
     overflow: hidden;
   }
   .stage.idle { cursor: none; }
+  .stage[data-kind="zip"] #player,
+  .stage[data-kind="zip"] #centerPlay,
+  .stage[data-kind="zip"] #osc,
+  .stage[data-kind="zip"] #subOverlay,
+  .stage[data-kind="zip"] #skipFloat,
+  .stage[data-kind="image"] #player,
+  .stage[data-kind="image"] #centerPlay,
+  .stage[data-kind="image"] #osc,
+  .stage[data-kind="pdf"] #player,
+  .stage[data-kind="pdf"] #centerPlay,
+  .stage[data-kind="pdf"] #osc,
+  .stage[data-kind="code"] #player,
+  .stage[data-kind="code"] #centerPlay,
+  .stage[data-kind="code"] #osc { display: none !important; }
+  .stage[data-kind="zip"] { background: #070a10; }
   video {
     width: 100%;
     height: 100%;
@@ -4639,7 +4654,7 @@ export function renderWatchPlayerHtml(params: {
 </style>
 </head>
 <body>
-  <div class="stage" id="stage">
+  <div class="stage" id="stage" data-kind="${safeKind}">
     <div id="watchApp" data-token="${safeToken}" data-filename="${safeTitle}" data-filesize="${safeSize}" data-kind="${safeKind}" style="display:none"></div>
     <input id="subFileInput" type="file" accept=".srt,.vtt,.ass,.ssa" style="display:none">
     <div class="osd" id="statusPill"></div>
