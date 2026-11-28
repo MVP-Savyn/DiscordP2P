@@ -276,7 +276,7 @@ async fn handle_watch_page(
         .replace("__DP2P_DL_URL__", &escape_html(&dl_url));
 
     let csp = format!(
-        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:{}; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:{}; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         RPC_BRIDGE_PORT
     );
     Response::builder()
@@ -780,8 +780,15 @@ async fn handle_stream(
         "error".into(),
         "-fflags".into(),
         "+genpts+discardcorrupt".into(),
+        "-probesize".into(),
+        "1000000".into(),
+        "-analyzeduration".into(),
+        "1000000".into(),
     ];
     if start_sec > 0.0 {
+        if copy_video && !audio_only {
+            args.push("-noaccurate_seek".into());
+        }
         args.push("-ss".into());
         args.push(format!("{:.2}", start_sec));
     }
@@ -889,8 +896,16 @@ async fn handle_stream(
     args.extend([
         "-avoid_negative_ts".into(),
         "make_zero".into(),
+        "-muxdelay".into(),
+        "0".into(),
+        "-muxpreload".into(),
+        "0".into(),
         "-max_muxing_queue_size".into(),
         "1024".into(),
+        "-flush_packets".into(),
+        "1".into(),
+        "-frag_duration".into(),
+        "500000".into(),
         "-movflags".into(),
         "frag_keyframe+empty_moov+default_base_moof".into(),
         "-f".into(),
@@ -1131,6 +1146,18 @@ async fn handle_preview(
     };
 
     if kind == "zip" {
+        let manifests_dir = state.data_dir.join("manifests");
+        let _ = std::fs::create_dir_all(&manifests_dir);
+        let manifest_path = manifests_dir.join(format!("{}.json", share.id));
+        if let Ok(cached_json) = std::fs::read_to_string(&manifest_path) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+                .header("Access-Control-Allow-Origin", "*")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::from(cached_json))
+                .unwrap();
+        }
         if let Some(ref folder) = share.folder_path {
             let Ok(plan) = scan_directory_for_zip(Path::new(folder)) else {
                 return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Carpeta no disponible" }))).into_response();
@@ -1138,26 +1165,34 @@ async fn handle_preview(
             let entries: Vec<serde_json::Value> = plan
                 .entries
                 .into_iter()
-                .take(500)
+                .take(5000)
                 .map(|e| serde_json::json!({ "path": e.rel_path, "size": e.size, "compressedSize": e.size, "isDir": false }))
                 .collect();
-            return (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "totalFiles": plan.file_count,
-                    "totalUncompressed": plan.total_raw_bytes,
-                    "entries": entries
-                })),
-            )
-                .into_response();
+            let val = serde_json::json!({
+                "totalFiles": plan.file_count,
+                "totalUncompressed": plan.total_raw_bytes,
+                "entries": entries
+            });
+            let text = val.to_string();
+            let _ = std::fs::write(&manifest_path, &text);
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+                .header("Access-Control-Allow-Origin", "*")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::from(text))
+                .unwrap();
         }
         if let Some(ref fp) = share.file_path {
             let fp_c = fp.clone();
-            let summary = tokio::task::spawn_blocking(move || inspect_zip_central_directory(Path::new(&fp_c), 500))
+            let summary = tokio::task::spawn_blocking(move || inspect_zip_central_directory(Path::new(&fp_c), 5000))
                 .await
                 .ok()
                 .flatten();
             if let Some(s) = summary {
+                if let Ok(text) = serde_json::to_string(&s) {
+                    let _ = std::fs::write(&manifest_path, &text);
+                }
                 return (StatusCode::OK, Json(s)).into_response();
             }
         }
@@ -1395,6 +1430,245 @@ async fn handle_same_origin_rpc(
     }
 }
 
+fn normalize_rel_zip_path(raw: &str) -> Option<String> {
+    let cleaned = raw.replace('\\', "/");
+    let trimmed = cleaned.trim_start_matches('/').trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+async fn handle_download_entry(
+    State(state): State<Arc<AppState>>,
+    AxumPath(token): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    if method == Method::OPTIONS {
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            .header("Access-Control-Allow-Headers", "Range, Content-Type")
+            .body(Body::empty())
+            .unwrap();
+    }
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::GONE), msg).into_response();
+        }
+    };
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (StatusCode::UNAUTHORIZED, "PIN required").into_response();
+    }
+    let Some(rel_path) = query.get("path").and_then(|p| normalize_rel_zip_path(p)) else {
+        return (StatusCode::BAD_REQUEST, "Ruta inválida.").into_response();
+    };
+    let Some(ref folder_str) = share.folder_path else {
+        return (StatusCode::NOT_FOUND, "Descarga individual disponible solo para carpetas.").into_response();
+    };
+    let root = Path::new(folder_str);
+    let root_name = root.file_name().and_then(|s| s.to_str()).unwrap_or("carpeta");
+    let prefix = format!("{}/", root_name);
+    let sub_rel = rel_path.strip_prefix(&prefix).unwrap_or(&rel_path);
+    let mut abs = root.to_path_buf();
+    for seg in sub_rel.split('/') {
+        abs.push(seg);
+    }
+    let Ok(canon_root) = std::fs::canonicalize(root) else {
+        return (StatusCode::NOT_FOUND, "Carpeta no disponible.").into_response();
+    };
+    let Ok(canon_abs) = std::fs::canonicalize(&abs) else {
+        return (StatusCode::NOT_FOUND, "Archivo no encontrado.").into_response();
+    };
+    if !canon_abs.starts_with(&canon_root) || !canon_abs.is_file() {
+        return (StatusCode::FORBIDDEN, "Ruta no permitida.").into_response();
+    }
+    let Ok(meta) = tokio::fs::metadata(&canon_abs).await else {
+        return (StatusCode::NOT_FOUND, "Archivo no encontrado.").into_response();
+    };
+    let total_size = meta.len();
+    let filename = rel_path.rsplit('/').next().unwrap_or("archivo");
+    let encoded_name = encode_uri_component(filename);
+    let ascii_name: String = filename
+        .chars()
+        .map(|c| if c.is_ascii() && c != '"' && !c.is_control() { c } else { '_' })
+        .collect();
+    let mime = infer_mime_type(filename);
+
+    let (start, end, partial) = if total_size == 0 {
+        (0, 0, false)
+    } else {
+        let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+        match parse_byte_range(range_hdr, total_size) {
+            Ok(r) => r,
+            Err(()) => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{}", total_size))
+                    .body(Body::empty())
+                    .unwrap();
+            }
+        }
+    };
+    let content_len = if total_size == 0 { 0 } else { end - start + 1 };
+    let mut builder = Response::builder()
+        .status(if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, content_len.to_string())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii_name, encoded_name),
+        )
+        .header("Access-Control-Allow-Origin", "*")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff");
+    if partial {
+        builder = builder.header(header::CONTENT_RANGE, format!("bytes {}-{}/{}", start, end, total_size));
+    }
+    if method == Method::HEAD || total_size == 0 {
+        return builder.body(Body::empty()).unwrap();
+    }
+    let Ok(mut file) = tokio::fs::File::open(&canon_abs).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Error abriendo archivo.").into_response();
+    };
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Error posicionando archivo.").into_response();
+    }
+    let share_id = share.id.clone();
+    state.inc_active_downloader(&share_id, false);
+    let limited = file.take(content_len);
+    let reader_stream = ReaderStream::with_capacity(limited, 256 * 1024);
+    let guard = ActiveTransferGuard { state: Arc::clone(&state), id: share_id.clone() };
+    let state_clone = Arc::clone(&state);
+    let mapped = reader_stream.map(move |res| {
+        let _keep = &guard;
+        if let Ok(ref b) = res {
+            state_clone.add_bytes_served(&share_id, b.len() as u64);
+        }
+        res
+    });
+    builder.body(Body::from_stream(mapped)).unwrap()
+}
+
+async fn handle_download_selective_zip(
+    State(state): State<Arc<AppState>>,
+    AxumPath(token): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let share = match state.check_share_availability(&token) {
+        Ok(s) => s,
+        Err((code, msg)) => {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::GONE), msg).into_response();
+        }
+    };
+    if !verify_share_auth(&state, &headers, &query, &share) {
+        return (StatusCode::UNAUTHORIZED, "PIN required").into_response();
+    }
+    let Some(ref folder_str) = share.folder_path else {
+        return (StatusCode::NOT_FOUND, "Carpeta no disponible.").into_response();
+    };
+    let raw_body = String::from_utf8_lossy(&body);
+    let mut selected: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let json_val: Option<serde_json::Value> = serde_json::from_str(&raw_body).ok().or_else(|| {
+        for pair in raw_body.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "paths" {
+                    let dec = percent_encoding::percent_decode_str(&v.replace('+', " ")).decode_utf8_lossy().to_string();
+                    if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&dec) {
+                        return Some(serde_json::json!({ "paths": arr }));
+                    }
+                }
+            }
+        }
+        None
+    });
+    if let Some(arr) = json_val.as_ref().and_then(|v| v.get("paths")).and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(p) = item.as_str().and_then(normalize_rel_zip_path) {
+                selected.insert(p);
+            }
+        }
+    }
+    if selected.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Selecciona al menos un archivo.").into_response();
+    }
+    let Ok(mut plan) = scan_directory_for_zip(Path::new(folder_str)) else {
+        return (StatusCode::NOT_FOUND, "Carpeta no disponible.").into_response();
+    };
+    plan.entries.retain(|e| selected.contains(&e.rel_path));
+    if plan.entries.is_empty() {
+        return (StatusCode::NOT_FOUND, "Ningún archivo coincide.").into_response();
+    }
+    let mut total_raw = 0u64;
+    let mut std_sum = 22u64;
+    let mut need64 = plan.entries.len() >= 65535;
+    for e in &plan.entries {
+        total_raw = total_raw.saturating_add(e.size);
+        if e.size >= 0xffff_ffff { need64 = true; }
+        let n = e.rel_bytes.len() as u64;
+        std_sum = std_sum.saturating_add(30 + n + e.size + 16 + 46 + n);
+    }
+    if std_sum >= 0xffff_ffff { need64 = true; }
+    plan.is_zip64 = need64;
+    plan.total_raw_bytes = total_raw;
+    plan.file_count = plan.entries.len();
+    plan.total_zip_bytes = if !need64 {
+        std_sum
+    } else {
+        let mut z64 = 56u64 + 20 + 22;
+        for e in &plan.entries {
+            let n = e.rel_bytes.len() as u64;
+            z64 = z64.saturating_add((30 + n + 20) + e.size + 24 + (46 + n + 28));
+        }
+        z64
+    };
+
+    let base_name = share.filename.strip_suffix(".zip").unwrap_or(&share.filename);
+    let dl_name = format!("{}-seleccion.zip", base_name);
+    let encoded_name = encode_uri_component(&dl_name);
+    let ascii_name: String = dl_name
+        .chars()
+        .map(|c| if c.is_ascii() && c != '"' && !c.is_control() { c } else { '_' })
+        .collect();
+    let total_len = plan.total_zip_bytes;
+    let share_id = share.id.clone();
+    state.inc_active_downloader(&share_id, false);
+    let rx = create_zip_channel_stream(plan);
+    let guard = ActiveTransferGuard { state: Arc::clone(&state), id: share_id.clone() };
+    let state_clone = Arc::clone(&state);
+    let stream = futures_util::stream::unfold(rx, |mut r| async move { r.recv().await.map(|item| (item, r)) }).map(move |res| {
+        let _keep = &guard;
+        if let Ok(ref b) = res {
+            state_clone.add_bytes_served(&share_id, b.len() as u64);
+        }
+        res
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_LENGTH, total_len.to_string())
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii_name, encoded_name),
+        )
+        .header("Access-Control-Allow-Origin", "*")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
 pub async fn start_streaming_server(state: Arc<AppState>) -> u16 {
     let app = Router::new()
         .route("/health", get(handle_health))
@@ -1405,6 +1679,8 @@ pub async fn start_streaming_server(state: Arc<AppState>) -> u16 {
         .route("/preview/{token}", get(handle_preview))
         .route("/dl/{token}", any(handle_download))
         .route("/dl/{token}/{*name}", any(handle_download_named))
+        .route("/dl-entry/{token}", any(handle_download_entry))
+        .route("/dl-zip/{token}", post(handle_download_selective_zip))
         .route("/m3u/{token}", any(handle_m3u))
         .route("/m3u/{token}/{*name}", any(handle_m3u_named))
         .route("/meta/{token}", get(handle_meta))

@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Readable } from "node:stream";
+import * as zlib from "node:zlib";
 
 export interface ZipSourceEntry {
     absPath?: string;
@@ -30,10 +31,22 @@ export interface ZipPreviewEntry {
     isDir: boolean;
 }
 
+export interface ZipDetailedEntry extends ZipPreviewEntry {
+    method: number;
+    localHeaderOffset: number;
+    crc32: number;
+}
+
 export interface ZipArchiveSummary {
     totalFiles: number;
     totalUncompressed: number;
     entries: ZipPreviewEntry[];
+}
+
+export interface ZipDetailedArchive {
+    totalFiles: number;
+    totalUncompressed: number;
+    entries: ZipDetailedEntry[];
 }
 
 // Pure JS IEEE-802.3 CRC32 table (works across every Electron/Node version without relying on Node 22+ zlib.crc32)
@@ -156,7 +169,8 @@ export function createZipArchiveStream(
         shareEntryIndex?: number;
     }>,
     readWebChunk?: (entryIndex: number, start: number, end: number) => Promise<Buffer>,
-    onBytesOut?: (chunkLen: number) => void
+    onBytesOut?: (chunkLen: number) => void,
+    openCustomStream?: (entry: ZipSourceEntry) => Promise<AsyncIterable<Buffer> | null>
 ): { stream: Readable; totalZipBytes: number; isZip64: boolean; } {
     const entries: ZipSourceEntry[] = entriesInput.map(e => ({
         absPath: e.absPath,
@@ -230,6 +244,22 @@ export function createZipArchiveStream(
                         yield emit(slice);
                     }
                     if (bytesReadForEntry >= entry.size) break;
+                }
+            } else if (openCustomStream) {
+                const custom = await openCustomStream(entry);
+                if (custom) {
+                    for await (const rawChunk of custom) {
+                        const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+                        if (buf.length === 0) continue;
+                        const remaining = entry.size - bytesReadForEntry;
+                        const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+                        if (slice.length > 0) {
+                            crc = crc32Update(crc, slice);
+                            bytesReadForEntry += slice.length;
+                            yield emit(slice);
+                        }
+                        if (bytesReadForEntry >= entry.size) break;
+                    }
                 }
             } else if (readWebChunk && typeof entry.shareEntryIndex === "number") {
                 const chunkSize = 1024 * 1024;
@@ -355,7 +385,7 @@ export function createZipArchiveStream(
     };
 }
 
-export async function inspectZipCentralDirectory(filePath: string, maxEntries = 500): Promise<ZipArchiveSummary | null> {
+export async function inspectZipDetailed(filePath: string, maxEntries = 5000): Promise<ZipDetailedArchive | null> {
     let fh: fs.promises.FileHandle | null = null;
     try {
         fh = await fs.promises.open(filePath, "r");
@@ -397,28 +427,31 @@ export async function inspectZipCentralDirectory(filePath: string, maxEntries = 
             }
         }
 
-        const readCdLen = Math.min(cdSize, 4 * 1024 * 1024);
+        const readCdLen = Math.min(cdSize, 8 * 1024 * 1024);
         if (cdOffset < 0 || cdOffset + readCdLen > fileSize) return null;
 
         const cdBuf = Buffer.alloc(readCdLen);
         await fh.read(cdBuf, 0, readCdLen, cdOffset);
 
-        const entries: ZipPreviewEntry[] = [];
+        const entries: ZipDetailedEntry[] = [];
         let totalUncompressed = 0;
         let pos = 0;
         while (pos + 46 <= cdBuf.length && entries.length < maxEntries) {
             if (cdBuf.readUInt32LE(pos) !== 0x02014b50) break;
+            const method = cdBuf.readUInt16LE(pos + 10);
+            const crc32 = cdBuf.readUInt32LE(pos + 16);
             let compSize = cdBuf.readUInt32LE(pos + 20);
             let uncompSize = cdBuf.readUInt32LE(pos + 24);
             const nameLen = cdBuf.readUInt16LE(pos + 28);
             const extraLen = cdBuf.readUInt16LE(pos + 30);
             const commentLen = cdBuf.readUInt16LE(pos + 32);
+            let localHeaderOffset = cdBuf.readUInt32LE(pos + 42);
             const nameStart = pos + 46;
             const nameEnd = nameStart + nameLen;
             if (nameEnd > cdBuf.length) break;
 
             const entryPath = cdBuf.subarray(nameStart, nameEnd).toString("utf8");
-            if ((compSize === 0xffffffff || uncompSize === 0xffffffff) && extraLen >= 4) {
+            if ((compSize === 0xffffffff || uncompSize === 0xffffffff || localHeaderOffset === 0xffffffff) && extraLen >= 4) {
                 let exPos = nameEnd;
                 const exEnd = Math.min(cdBuf.length, nameEnd + extraLen);
                 while (exPos + 4 <= exEnd) {
@@ -432,6 +465,10 @@ export async function inspectZipCentralDirectory(filePath: string, maxEntries = 
                         }
                         if (compSize === 0xffffffff && ptr + 8 <= exPos + 4 + sz) {
                             compSize = Number(cdBuf.readBigUInt64LE(ptr));
+                            ptr += 8;
+                        }
+                        if (localHeaderOffset === 0xffffffff && ptr + 8 <= exPos + 4 + sz) {
+                            localHeaderOffset = Number(cdBuf.readBigUInt64LE(ptr));
                         }
                         break;
                     }
@@ -445,12 +482,103 @@ export async function inspectZipCentralDirectory(filePath: string, maxEntries = 
                 path: entryPath,
                 size: uncompSize,
                 compressedSize: compSize,
-                isDir
+                isDir,
+                method,
+                localHeaderOffset,
+                crc32
             });
             pos = nameEnd + extraLen + commentLen;
         }
 
         return { totalFiles, totalUncompressed, entries };
+    } catch {
+        return null;
+    } finally {
+        if (fh) await fh.close().catch(() => { /* ignore */ });
+    }
+}
+
+export async function inspectZipCentralDirectory(filePath: string, maxEntries = 5000): Promise<ZipArchiveSummary | null> {
+    const detailed = await inspectZipDetailed(filePath, maxEntries);
+    if (!detailed) return null;
+    return {
+        totalFiles: detailed.totalFiles,
+        totalUncompressed: detailed.totalUncompressed,
+        entries: detailed.entries.map(e => ({
+            path: e.path,
+            size: e.size,
+            compressedSize: e.compressedSize,
+            isDir: e.isDir
+        }))
+    };
+}
+
+export async function openZipEntryStream(
+    filePath: string,
+    entry: ZipDetailedEntry,
+    range?: { start: number; end: number; }
+): Promise<{
+    stream: Readable;
+    supportsRange: boolean;
+    contentLength: number;
+    rangeStart: number;
+    rangeEnd: number;
+} | null> {
+    if (entry.isDir) return null;
+    if (entry.method !== 0 && entry.method !== 8) return null;
+
+    let fh: fs.promises.FileHandle | null = null;
+    try {
+        fh = await fs.promises.open(filePath, "r");
+        const lfh = Buffer.alloc(30);
+        const { bytesRead } = await fh.read(lfh, 0, 30, entry.localHeaderOffset);
+        if (bytesRead < 30 || lfh.readUInt32LE(0) !== 0x04034b50) return null;
+        const nameLen = lfh.readUInt16LE(26);
+        const extraLen = lfh.readUInt16LE(28);
+        const dataOffset = entry.localHeaderOffset + 30 + nameLen + extraLen;
+
+        if (entry.size === 0) {
+            return {
+                stream: Readable.from([]),
+                supportsRange: entry.method === 0,
+                contentLength: 0,
+                rangeStart: 0,
+                rangeEnd: 0
+            };
+        }
+
+        if (entry.method === 0) {
+            const start = range ? Math.max(0, Math.min(entry.size - 1, range.start)) : 0;
+            const end = range ? Math.max(start, Math.min(entry.size - 1, range.end)) : entry.size - 1;
+            const stream = fs.createReadStream(filePath, {
+                start: dataOffset + start,
+                end: dataOffset + end,
+                highWaterMark: 256 * 1024
+            });
+            return {
+                stream,
+                supportsRange: true,
+                contentLength: end - start + 1,
+                rangeStart: start,
+                rangeEnd: end
+            };
+        }
+
+        const raw = fs.createReadStream(filePath, {
+            start: dataOffset,
+            end: dataOffset + Math.max(0, entry.compressedSize - 1),
+            highWaterMark: 256 * 1024
+        });
+        const inflate = zlib.createInflateRaw();
+        raw.on("error", err => inflate.destroy(err));
+        raw.pipe(inflate);
+        return {
+            stream: inflate,
+            supportsRange: false,
+            contentLength: entry.size,
+            rangeStart: 0,
+            rangeEnd: Math.max(0, entry.size - 1)
+        };
     } catch {
         return null;
     } finally {

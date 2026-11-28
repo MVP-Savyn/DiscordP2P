@@ -93,6 +93,9 @@ export const WATCH_PLAYER_JS = `(() => {
   const pipBtn = document.getElementById("pipBtn");
   const fsBtn = document.getElementById("fsBtn");
   const syncBar = document.getElementById("syncBar");
+  const syncPlayBtn = document.getElementById("syncPlayBtn");
+  const syncIconPlay = document.getElementById("syncIconPlay");
+  const syncIconPause = document.getElementById("syncIconPause");
   const syncMinus = document.getElementById("syncMinus");
   const syncVal = document.getElementById("syncVal");
   const syncPlus = document.getElementById("syncPlus");
@@ -249,6 +252,8 @@ export const WATCH_PLAYER_JS = `(() => {
     const paused = player.paused;
     iconPlay.style.display = paused ? "block" : "none";
     iconPause.style.display = paused ? "none" : "block";
+    if (syncIconPlay) syncIconPlay.style.display = paused ? "block" : "none";
+    if (syncIconPause) syncIconPause.style.display = paused ? "none" : "block";
     revealOsc();
   };
 
@@ -1360,6 +1365,7 @@ export const WATCH_PLAYER_JS = `(() => {
     syncModeActive = true;
     stage.classList.add("sync-mode");
     if (syncVal) syncVal.textContent = fmtOffset(subOffsetSec);
+    syncPlayUI();
   };
 
   const exitSyncMode = () => {
@@ -1410,6 +1416,18 @@ export const WATCH_PLAYER_JS = `(() => {
     window.addEventListener("blur", stopHold);
   };
 
+  if (syncPlayBtn) {
+    syncPlayBtn.onclick = e => {
+      e.stopPropagation();
+      if (!hasStartedPlayback) {
+        void startFirstPlayback();
+      } else if (player.paused) {
+        void playWithAutoplayFallback();
+      } else {
+        player.pause();
+      }
+    };
+  }
   bindHoldSyncButton(syncMinus, -1);
   bindHoldSyncButton(syncPlus, 1);
   if (syncVal) {
@@ -2363,43 +2381,387 @@ export const WATCH_PLAYER_JS = `(() => {
       const wrap = document.createElement("div");
       wrap.className = "doc-viewer zip-viewer";
       const card = document.createElement("div");
-      card.className = "gal-card";
-      card.innerHTML = '<div class="gal-head"><div><div class="gal-name"></div><div class="gal-meta">Cargando contenido del archivo ZIP...</div></div><div class="gal-head-acts"><input class="gal-search" placeholder="Filtrar archivos..." /><a class="gal-btn primary" download>Descargar .zip</a></div></div><div class="zip-list"></div>';
+      card.className = "gal-card exp-card";
+      card.innerHTML =
+        '<div class="gal-head">' +
+          '<div class="exp-title-wrap"><div class="gal-name"></div><div class="gal-meta">Cargando contenido...</div></div>' +
+          '<div class="gal-head-acts">' +
+            '<input class="gal-search" placeholder="Filtrar archivos..." />' +
+            '<button type="button" class="gal-btn primary exp-dl-zip-btn">Descargar .zip</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="exp-nav">' +
+          '<div class="exp-nav-btns">' +
+            '<button type="button" class="exp-nav-btn" data-act="back" title="Atrás" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg></button>' +
+            '<button type="button" class="exp-nav-btn" data-act="fwd" title="Adelante" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>' +
+            '<button type="button" class="exp-nav-btn" data-act="up" title="Subir carpeta" disabled><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>' +
+          '</div>' +
+          '<div class="exp-crumbs"></div>' +
+        '</div>' +
+        '<div class="exp-colhead">' +
+          '<label class="exp-chk-wrap" title="Seleccionar o deseleccionar todo en esta vista"><input type="checkbox" class="exp-chk exp-master-chk" /></label>' +
+          '<span class="exp-col-name">Nombre</span>' +
+          '<span class="exp-col-sz">Tamaño</span>' +
+          '<span class="exp-col-act"></span>' +
+        '</div>' +
+        '<div class="zip-list exp-list"></div>';
+
       card.querySelector(".gal-name").textContent = FILENAME;
-      const dl = card.querySelector("a");
-      dl.href = withAuth("/dl/" + encodedToken + "/" + encodedName + "?download=1");
+      const dlZipBtn = card.querySelector(".exp-dl-zip-btn");
+      const metaEl = card.querySelector(".gal-meta");
+      const listEl = card.querySelector(".exp-list");
+      const searchInput = card.querySelector(".gal-search");
+      const backBtn = card.querySelector('[data-act="back"]');
+      const fwdBtn = card.querySelector('[data-act="fwd"]');
+      const upBtn = card.querySelector('[data-act="up"]');
+      const crumbsEl = card.querySelector(".exp-crumbs");
+      const masterChk = card.querySelector(".exp-master-chk");
+      const FULL_ZIP_URL = withAuth("/dl/" + encodedToken + "/" + encodedName + "?download=1");
+      const DL_ENTRY_BASE = "/dl-entry/" + encodedToken;
+      const DL_ZIP_POST = withAuth("/dl-zip/" + encodedToken);
+
       wrap.appendChild(card);
       viewerPanel.appendChild(wrap);
+
+      const fmtSize = bytes => {
+        const b = Number(bytes) || 0;
+        if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+        if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+        if (b >= 1024) return Math.max(1, Math.round(b / 1024)) + " KB";
+        return b + " B";
+      };
+
+      const folderSvg = '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2Z"/></svg>';
+      const fileSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+      const dlRowSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13"/><path d="m6 11 6 6 6-6"/><path d="M5 20h14"/></svg>';
+
+      let allFiles = [];
+      const selectedPaths = new Set();
+
+      const submitSelectiveZip = paths => {
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = DL_ZIP_POST;
+        form.style.display = "none";
+        const inp = document.createElement("input");
+        inp.type = "hidden";
+        inp.name = "paths";
+        inp.value = JSON.stringify(paths);
+        form.appendChild(inp);
+        document.body.appendChild(form);
+        form.submit();
+        setTimeout(() => form.remove(), 1500);
+      };
+
+      dlZipBtn.onclick = () => {
+        if (allFiles.length === 0) {
+          window.location.href = FULL_ZIP_URL;
+          return;
+        }
+        if (selectedPaths.size === 0) return;
+        if (selectedPaths.size === allFiles.length) {
+          window.location.href = FULL_ZIP_URL;
+          return;
+        }
+        submitSelectiveZip(Array.from(selectedPaths));
+      };
 
       try {
         const r = await fetch(withAuth(PREVIEW_BASE + "?kind=zip"));
         const data = await r.json();
-        const metaEl = card.querySelector(".gal-meta");
-        metaEl.textContent = (data.totalFiles || 0) + " archivos • " + (FILE_SIZE || "");
-        const listEl = card.querySelector(".zip-list");
-        const searchInput = card.querySelector(".gal-search");
-        const entries = Array.isArray(data.entries) ? data.entries : [];
-        const renderZipRows = filter => {
-          listEl.innerHTML = "";
-          const q = (filter || "").toLowerCase();
-          entries.filter(en => !q || String(en.path || "").toLowerCase().includes(q)).slice(0, 300).forEach(en => {
-            const row = document.createElement("div");
-            row.className = "zip-row";
-            const p = document.createElement("span");
-            p.className = "zip-path";
-            p.textContent = en.path;
-            const sz = document.createElement("span");
-            sz.className = "zip-sz";
-            sz.textContent = en.isDir ? "Carpeta" : (en.size > 1048576 ? (en.size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(en.size / 1024)) + " KB");
-            row.appendChild(p);
-            row.appendChild(sz);
-            listEl.appendChild(row);
-          });
+        const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+        allFiles = rawEntries
+          .filter(en => en && !en.isDir && en.path)
+          .map(en => ({
+            path: String(en.path).replace(/\\\\/g, "/").replace(/^\\/+/, ""),
+            size: Number(en.size) || 0
+          }));
+        allFiles.forEach(f => selectedPaths.add(f.path));
+
+        const makeDirNode = (name, pathStr) => ({
+          name,
+          path: pathStr,
+          dirs: new Map(),
+          files: [],
+          descendantFiles: [],
+          totalSize: 0
+        });
+        const rootNode = makeDirNode(FILENAME.replace(/\\.zip$/i, "") || "Inicio", "");
+
+        for (const f of allFiles) {
+          const parts = f.path.split("/").filter(Boolean);
+          if (!parts.length) continue;
+          let cur = rootNode;
+          cur.descendantFiles.push(f);
+          cur.totalSize += f.size;
+          for (let i = 0; i < parts.length - 1; i++) {
+            const seg = parts[i];
+            if (!cur.dirs.has(seg)) {
+              const nextPath = cur.path ? (cur.path + "/" + seg) : seg;
+              cur.dirs.set(seg, makeDirNode(seg, nextPath));
+            }
+            cur = cur.dirs.get(seg);
+            cur.descendantFiles.push(f);
+            cur.totalSize += f.size;
+          }
+          cur.files.push({ name: parts[parts.length - 1], path: f.path, size: f.size });
+        }
+
+        // If everything is inside a single top-level folder, start inside it cleanly
+        let baseRoot = rootNode;
+        if (rootNode.files.length === 0 && rootNode.dirs.size === 1) {
+          baseRoot = Array.from(rootNode.dirs.values())[0];
+        }
+
+        const getNodeByRel = rel => {
+          if (!rel) return baseRoot;
+          const segs = rel.split("/").filter(Boolean);
+          let cur = baseRoot;
+          for (const s of segs) {
+            if (!cur.dirs.has(s)) return baseRoot;
+            cur = cur.dirs.get(s);
+          }
+          return cur;
         };
-        searchInput.oninput = () => renderZipRows(searchInput.value);
-        renderZipRows("");
+
+        let navHistory = [""];
+        let navIndex = 0;
+
+        const updateHeaderStats = () => {
+          const totalCount = allFiles.length || Number(data.totalFiles) || 0;
+          let selBytes = 0;
+          for (const f of allFiles) {
+            if (selectedPaths.has(f.path)) selBytes += f.size;
+          }
+          metaEl.textContent = totalCount + " archivos · " + (FILE_SIZE || fmtSize(rootNode.totalSize)) + " · " + selectedPaths.size + " seleccionados (" + fmtSize(selBytes) + ")";
+          dlZipBtn.disabled = allFiles.length > 0 && selectedPaths.size === 0;
+          if (selectedPaths.size === 0 && allFiles.length > 0) {
+            dlZipBtn.textContent = "Selecciona archivos";
+          } else if (selectedPaths.size < allFiles.length) {
+            dlZipBtn.textContent = "Descargar selección .zip (" + selectedPaths.size + ")";
+          } else {
+            dlZipBtn.textContent = "Descargar .zip";
+          }
+        };
+
+        const navigateTo = (rel, pushHistory = true) => {
+          const clean = rel || "";
+          if (pushHistory && navHistory[navIndex] !== clean) {
+            navHistory = navHistory.slice(0, navIndex + 1);
+            navHistory.push(clean);
+            navIndex = navHistory.length - 1;
+          }
+          renderExplorer();
+        };
+
+        const renderExplorer = () => {
+          const curRel = navHistory[navIndex] || "";
+          const curNode = getNodeByRel(curRel);
+          const q = (searchInput.value || "").trim().toLowerCase();
+
+          backBtn.disabled = navIndex <= 0;
+          fwdBtn.disabled = navIndex >= navHistory.length - 1;
+          upBtn.disabled = !curRel;
+
+          crumbsEl.innerHTML = "";
+          const rootCrumb = document.createElement("button");
+          rootCrumb.type = "button";
+          rootCrumb.className = "exp-crumb" + (!curRel ? " active" : "");
+          rootCrumb.textContent = baseRoot.name || "Inicio";
+          rootCrumb.onclick = () => navigateTo("");
+          crumbsEl.appendChild(rootCrumb);
+
+          if (curRel) {
+            const segs = curRel.split("/").filter(Boolean);
+            let acc = "";
+            segs.forEach((seg, idx) => {
+              acc = acc ? (acc + "/" + seg) : seg;
+              const sep = document.createElement("span");
+              sep.className = "exp-crumb-sep";
+              sep.textContent = "/";
+              crumbsEl.appendChild(sep);
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "exp-crumb" + (idx === segs.length - 1 ? " active" : "");
+              btn.textContent = seg;
+              const targetRel = acc;
+              btn.onclick = () => navigateTo(targetRel);
+              crumbsEl.appendChild(btn);
+            });
+          }
+
+          listEl.innerHTML = "";
+
+          let visibleDirs = [];
+          let visibleFiles = [];
+          if (q) {
+            visibleFiles = curNode.descendantFiles
+              .filter(f => f.path.toLowerCase().includes(q))
+              .map(f => ({
+                name: f.path.startsWith(baseRoot.path + "/") ? f.path.slice(baseRoot.path.length + 1) : f.path,
+                path: f.path,
+                size: f.size
+              }))
+              .slice(0, 500);
+          } else {
+            visibleDirs = Array.from(curNode.dirs.values()).sort((a, b) => a.name.localeCompare(b.name));
+            visibleFiles = curNode.files.slice().sort((a, b) => a.name.localeCompare(b.name));
+          }
+
+          const scopeFiles = q ? visibleFiles : curNode.descendantFiles;
+          let selInScope = 0;
+          for (const f of scopeFiles) {
+            if (selectedPaths.has(f.path)) selInScope++;
+          }
+          masterChk.checked = scopeFiles.length > 0 && selInScope === scopeFiles.length;
+          masterChk.indeterminate = selInScope > 0 && selInScope < scopeFiles.length;
+          masterChk.onchange = () => {
+            if (masterChk.checked) scopeFiles.forEach(f => selectedPaths.add(f.path));
+            else scopeFiles.forEach(f => selectedPaths.delete(f.path));
+            renderExplorer();
+          };
+
+          for (const d of visibleDirs) {
+            const row = document.createElement("div");
+            row.className = "exp-row exp-dir-row";
+
+            let dSel = 0;
+            for (const df of d.descendantFiles) {
+              if (selectedPaths.has(df.path)) dSel++;
+            }
+
+            const chkWrap = document.createElement("label");
+            chkWrap.className = "exp-chk-wrap";
+            chkWrap.onclick = e => e.stopPropagation();
+            const chk = document.createElement("input");
+            chk.type = "checkbox";
+            chk.className = "exp-chk";
+            chk.checked = d.descendantFiles.length > 0 && dSel === d.descendantFiles.length;
+            chk.indeterminate = dSel > 0 && dSel < d.descendantFiles.length;
+            chk.onchange = () => {
+              if (chk.checked) d.descendantFiles.forEach(df => selectedPaths.add(df.path));
+              else d.descendantFiles.forEach(df => selectedPaths.delete(df.path));
+              renderExplorer();
+            };
+            chkWrap.appendChild(chk);
+
+            const nameCell = document.createElement("div");
+            nameCell.className = "exp-name-cell";
+            const ico = document.createElement("span");
+            ico.className = "exp-ico folder";
+            ico.innerHTML = folderSvg;
+            const nm = document.createElement("span");
+            nm.className = "exp-name";
+            nm.textContent = d.name;
+            const cnt = document.createElement("span");
+            cnt.className = "exp-subcount";
+            cnt.textContent = d.descendantFiles.length + (d.descendantFiles.length === 1 ? " elemento" : " elementos");
+            nameCell.appendChild(ico);
+            nameCell.appendChild(nm);
+            nameCell.appendChild(cnt);
+
+            const szCell = document.createElement("span");
+            szCell.className = "zip-sz";
+            szCell.textContent = fmtSize(d.totalSize);
+
+            const actCell = document.createElement("span");
+            actCell.className = "exp-act-cell";
+
+            row.appendChild(chkWrap);
+            row.appendChild(nameCell);
+            row.appendChild(szCell);
+            row.appendChild(actCell);
+            row.onclick = () => {
+              const nextRel = curRel ? (curRel + "/" + d.name) : d.name;
+              navigateTo(nextRel);
+            };
+            listEl.appendChild(row);
+          }
+
+          for (const f of visibleFiles) {
+            const row = document.createElement("div");
+            row.className = "exp-row";
+
+            const chkWrap = document.createElement("label");
+            chkWrap.className = "exp-chk-wrap";
+            const chk = document.createElement("input");
+            chk.type = "checkbox";
+            chk.className = "exp-chk";
+            chk.checked = selectedPaths.has(f.path);
+            chk.onchange = () => {
+              if (chk.checked) selectedPaths.add(f.path);
+              else selectedPaths.delete(f.path);
+              renderExplorer();
+            };
+            chkWrap.appendChild(chk);
+
+            const nameCell = document.createElement("div");
+            nameCell.className = "exp-name-cell";
+            const ico = document.createElement("span");
+            ico.className = "exp-ico file";
+            ico.innerHTML = fileSvg;
+            const nm = document.createElement("span");
+            nm.className = "exp-name";
+            nm.textContent = f.name;
+            nm.title = f.path;
+            nameCell.appendChild(ico);
+            nameCell.appendChild(nm);
+
+            const szCell = document.createElement("span");
+            szCell.className = "zip-sz";
+            szCell.textContent = fmtSize(f.size);
+
+            const actCell = document.createElement("span");
+            actCell.className = "exp-act-cell";
+            const dlA = document.createElement("a");
+            dlA.className = "exp-dl-btn";
+            dlA.href = withAuth(DL_ENTRY_BASE + "?path=" + encodeURIComponent(f.path));
+            dlA.download = f.path.split("/").pop() || "archivo";
+            dlA.title = "Descargar archivo individual";
+            dlA.innerHTML = dlRowSvg;
+            dlA.onclick = e => e.stopPropagation();
+            actCell.appendChild(dlA);
+
+            row.appendChild(chkWrap);
+            row.appendChild(nameCell);
+            row.appendChild(szCell);
+            row.appendChild(actCell);
+            listEl.appendChild(row);
+          }
+
+          if (visibleDirs.length === 0 && visibleFiles.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "exp-empty";
+            empty.textContent = q ? "No hay archivos que coincidan con el filtro." : "Esta carpeta está vacía.";
+            listEl.appendChild(empty);
+          }
+
+          updateHeaderStats();
+        };
+
+        backBtn.onclick = () => {
+          if (navIndex > 0) {
+            navIndex--;
+            renderExplorer();
+          }
+        };
+        fwdBtn.onclick = () => {
+          if (navIndex < navHistory.length - 1) {
+            navIndex++;
+            renderExplorer();
+          }
+        };
+        upBtn.onclick = () => {
+          const curRel = navHistory[navIndex] || "";
+          if (!curRel) return;
+          const parts = curRel.split("/").filter(Boolean);
+          parts.pop();
+          navigateTo(parts.join("/"));
+        };
+        searchInput.oninput = () => renderExplorer();
+        renderExplorer();
       } catch {
-        card.querySelector(".gal-meta").textContent = "Archivo ZIP listo para descargar (" + FILE_SIZE + ")";
+        metaEl.textContent = "Archivo ZIP listo para descargar (" + FILE_SIZE + ")";
       }
       return;
     }
@@ -2767,7 +3129,6 @@ export function renderWatchPlayerHtml(params: {
   .stage.idle .sub-overlay,
   .stage.sync-mode .sub-overlay { bottom: calc(34px + var(--sub-pos, 0px)); }
   .stage.sync-mode .osc,
-  .stage.sync-mode .top-actions,
   .stage.sync-mode .skip-float,
   .stage.sync-mode .osd,
   .stage.sync-mode .popover {
@@ -2781,21 +3142,37 @@ export function renderWatchPlayerHtml(params: {
     transform: translateX(-50%);
     display: none;
     align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-radius: 999px;
-    background: rgba(14, 15, 20, 0.9);
-    backdrop-filter: blur(12px);
-    box-shadow: 0 8px 28px rgba(0,0,0,0.65);
+    gap: 10px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    box-shadow: none;
     z-index: 9;
   }
   .stage.sync-mode .sync-bar { display: flex; }
-  .sync-step {
+  .sync-play {
     width: 36px;
     height: 36px;
     border-radius: 999px;
     border: none;
-    background: rgba(255,255,255,0.1);
+    background: transparent;
+    color: rgba(255,255,255,0.92);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,0.85));
+    transition: transform 120ms ease, color 120ms ease;
+  }
+  .sync-play:hover { color: #f59e0b; transform: scale(1.08); }
+  .sync-step {
+    width: 38px;
+    height: 38px;
+    border-radius: 999px;
+    border: none;
+    background: rgba(14, 15, 20, 0.72);
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 14px rgba(0,0,0,0.45);
     color: #fff;
     font-size: 20px;
     font-weight: 600;
@@ -2804,38 +3181,41 @@ export function renderWatchPlayerHtml(params: {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    transition: background 120ms ease, color 120ms ease, transform 100ms ease;
   }
-  .sync-step:hover { background: rgba(245, 158, 11, 0.9); color: #111; }
+  .sync-step:hover { background: rgba(245, 158, 11, 0.92); color: #111; }
   .sync-step:active { transform: scale(0.94); }
   .sync-val {
-    min-width: 72px;
-    padding: 6px 10px;
+    min-width: 68px;
+    padding: 4px 6px;
     border: none;
-    border-radius: 999px;
+    border-radius: 6px;
     background: transparent;
     color: #f59e0b;
     font-size: 16px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.95);
     cursor: pointer;
     font-family: inherit;
   }
-  .sync-val:hover { background: rgba(255,255,255,0.08); }
+  .sync-val:hover { color: #fcd34d; }
   .sync-done {
-    width: 30px;
-    height: 30px;
-    margin-left: 4px;
+    width: 32px;
+    height: 32px;
+    margin-left: 2px;
     border-radius: 999px;
     border: none;
     background: transparent;
-    color: rgba(255,255,255,0.68);
+    color: rgba(255,255,255,0.82);
     font-size: 14px;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,0.85));
   }
-  .sync-done:hover { background: rgba(255,255,255,0.12); color: #fff; }
+  .sync-done:hover { color: #fff; transform: scale(1.08); }
   .osd {
     position: absolute;
     top: 22px;
@@ -3247,7 +3627,7 @@ export function renderWatchPlayerHtml(params: {
     font-size: 12px;
     outline: none;
   }
-  .zip-list { flex: 1; overflow-y: auto; padding: 8px 14px; }
+  .zip-list { flex: 1; overflow-y: auto; padding: 6px 12px; }
   .zip-row {
     display: flex;
     align-items: center;
@@ -3258,7 +3638,151 @@ export function renderWatchPlayerHtml(params: {
     font-size: 12.5px;
   }
   .zip-path { font-family: ui-monospace, Consolas, monospace; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .zip-sz { color: #94a3b8; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+  .zip-sz { color: #94a3b8; flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 12px; }
+  .exp-card { width: min(960px, 96vw); }
+  .exp-title-wrap { min-width: 0; flex: 1; }
+  .exp-dl-zip-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .exp-nav {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px;
+    background: rgba(255,255,255,0.025);
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  .exp-nav-btns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .exp-nav-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.09);
+    background: rgba(255,255,255,0.05);
+    color: #e2e8f0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .exp-nav-btn:hover:not(:disabled) { background: rgba(255,255,255,0.14); color: #fff; }
+  .exp-nav-btn:disabled { opacity: 0.35; cursor: default; }
+  .exp-crumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow-x: auto;
+    min-width: 0;
+    flex: 1;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: rgba(0,0,0,0.32);
+    border: 1px solid rgba(255,255,255,0.07);
+  }
+  .exp-crumb {
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 2px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+    font-family: inherit;
+  }
+  .exp-crumb:hover { background: rgba(255,255,255,0.09); color: #fff; }
+  .exp-crumb.active { color: #f8fafc; font-weight: 700; }
+  .exp-crumb-sep { color: rgba(255,255,255,0.3); font-size: 12px; user-select: none; }
+  .exp-colhead {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) 92px 42px;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 18px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: rgba(255,255,255,0.48);
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  .exp-col-sz { text-align: right; }
+  .exp-row {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) 92px 42px;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 6px;
+    border-radius: 7px;
+    border-bottom: 1px solid rgba(255,255,255,0.04);
+    font-size: 13px;
+    transition: background 100ms ease;
+  }
+  .exp-row:hover { background: rgba(255,255,255,0.06); }
+  .exp-dir-row { cursor: pointer; }
+  .exp-chk-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .exp-chk {
+    width: 15px;
+    height: 15px;
+    accent-color: #5865f2;
+    cursor: pointer;
+  }
+  .exp-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .exp-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .exp-ico.folder { color: #f59e0b; }
+  .exp-ico.file { color: #94a3b8; }
+  .exp-name {
+    color: #f1f5f9;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .exp-subcount {
+    font-size: 11px;
+    color: rgba(255,255,255,0.42);
+    flex-shrink: 0;
+  }
+  .exp-row .zip-sz { text-align: right; }
+  .exp-act-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .exp-dl-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06);
+    color: #e2e8f0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease, transform 100ms ease;
+  }
+  .exp-dl-btn:hover { background: #5865f2; border-color: #5865f2; color: #fff; transform: scale(1.06); }
+  .exp-empty {
+    padding: 36px 16px;
+    text-align: center;
+    color: rgba(255,255,255,0.45);
+    font-size: 13px;
+  }
   .code-pre {
     flex: 1;
     margin: 0;
@@ -3457,21 +3981,22 @@ export function renderWatchPlayerHtml(params: {
   }
   .pop-icon-tile:hover { background: rgba(255,255,255,0.14); color: #fff; }
   .pop-icon-tile.active { color: #f59e0b; background: rgba(245,158,11,0.16); }
-  .top-actions {
-    position: absolute;
-    top: 18px;
-    right: 22px;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    z-index: 6;
-    opacity: 1;
-    transition: opacity 220ms ease;
-    filter: drop-shadow(0 1px 4px rgba(0,0,0,0.85));
+  .dl-circle-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.22);
+    border: 1.5px solid rgba(245, 158, 11, 0.78);
+    color: #fbbf24;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.45);
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
   }
-  .stage.idle .top-actions {
-    opacity: 0;
-    pointer-events: none;
+  .dl-circle-btn:hover {
+    background: #f59e0b;
+    border-color: #f59e0b;
+    color: #111;
+    transform: scale(1.08);
   }
   .center-play {
     position: absolute;
@@ -3552,15 +4077,14 @@ export function renderWatchPlayerHtml(params: {
       <button class="resume-dismiss" id="resumeDismiss" type="button" title="Descartar">×</button>
     </div>
     <div class="sync-bar" id="syncBar">
+      <button class="sync-play" id="syncPlayBtn" type="button" title="Reproducir / Pausar (Espacio)">
+        <svg id="syncIconPlay" width="22" height="22" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M8 5v14l11-7-11-7Z"/></svg>
+        <svg id="syncIconPause" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6V5Zm8 0h4v14h-4V5Z"/></svg>
+      </button>
       <button class="sync-step" id="syncMinus" type="button" title="Retrasar subtítulos (mantener para acelerar)">−</button>
       <button class="sync-val" id="syncVal" type="button" title="Restablecer a 0.0s">0.0s</button>
       <button class="sync-step" id="syncPlus" type="button" title="Adelantar subtítulos (mantener para acelerar)">+</button>
-      <button class="sync-done" id="syncDone" type="button" title="Cerrar modo sincronía (Esc)" aria-label="Cerrar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-    </div>
-    <div class="top-actions" id="topActions">
-      <a class="icon-btn" href="${escapeHtml(rawDownloadUrl)}" download="${safeTitle}" title="Descargar archivo original">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v14"/><path d="m6 12 6 6 6-6"/></svg>
-      </a>
+      <button class="sync-done" id="syncDone" type="button" title="Cerrar modo sincronía (Esc)" aria-label="Cerrar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
     <video id="player" playsinline preload="metadata"></video>
     <button class="center-play" id="centerPlay" type="button" aria-label="Reproducir">
@@ -3633,6 +4157,9 @@ export function renderWatchPlayerHtml(params: {
           <button class="icon-btn" id="nativeBtn" type="button" title="Abrir en reproductor nativo (VLC / mpv)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </button>
+          <a class="icon-btn dl-circle-btn" href="${escapeHtml(rawDownloadUrl)}" download="${safeTitle}" title="Descargar archivo original">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13"/><path d="m6 11 6 6 6-6"/><path d="M5 20h14"/></svg>
+          </a>
           <button class="icon-btn" id="pipBtn" type="button" title="Picture-in-Picture">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19 7h-8v6h8V7Zm2-4H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm0 16H3V5h18v14Z"/></svg>
           </button>

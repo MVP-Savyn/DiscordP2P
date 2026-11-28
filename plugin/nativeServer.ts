@@ -35,8 +35,11 @@ import {
 } from "./nativeUtils";
 import {
     createZipArchiveStream,
-    inspectZipCentralDirectory,
-    scanDirectoryForZip
+    inspectZipDetailed,
+    openZipEntryStream,
+    scanDirectoryForZip,
+    type ZipArchiveSummary,
+    type ZipDetailedArchive
 } from "./nativeZip";
 import type { BridgeReadRequest, ShareRecord, TunnelState, ViewerKind, WebFolderEntryMeta } from "./types";
 
@@ -678,7 +681,7 @@ async function handleWatchRoute(req: http.IncomingMessage, res: http.ServerRespo
     });
     res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:${RPC_BRIDGE_PORT}; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:${RPC_BRIDGE_PORT}; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Referrer-Policy": "no-referrer",
@@ -782,6 +785,99 @@ function extractLargestEmbeddedJpeg(filePath: string, maxReadBytes = 24 * 1024 *
     })();
 }
 
+const zipManifestCache = new Map<string, ZipArchiveSummary>();
+const zipDetailedCache = new Map<string, ZipDetailedArchive>();
+
+function getManifestFilePath(shareId: string): string {
+    const dir = path.join(getDataDir(), "manifests");
+    try { fs.mkdirSync(dir, { recursive: true }); } catch { /* ignore */ }
+    return path.join(dir, `${shareId}.json`);
+}
+
+function deleteZipManifest(shareId: string) {
+    zipManifestCache.delete(shareId);
+    zipDetailedCache.delete(shareId);
+    try {
+        const fp = path.join(getDataDir(), "manifests", `${shareId}.json`);
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    } catch { /* ignore */ }
+}
+
+async function getOrBuildZipDetailed(share: ShareRecord): Promise<ZipDetailedArchive | null> {
+    if (!share.filePath) return null;
+    const cached = zipDetailedCache.get(share.id);
+    if (cached) return cached;
+    const detailed = await inspectZipDetailed(share.filePath, 5000).catch(() => null);
+    if (detailed) zipDetailedCache.set(share.id, detailed);
+    return detailed;
+}
+
+async function getOrBuildZipManifest(share: ShareRecord): Promise<ZipArchiveSummary | null> {
+    const mem = zipManifestCache.get(share.id);
+    if (mem) return mem;
+
+    const manifestPath = getManifestFilePath(share.id);
+    try {
+        if (fs.existsSync(manifestPath)) {
+            const parsed = JSON.parse(await fs.promises.readFile(manifestPath, "utf8")) as ZipArchiveSummary;
+            if (parsed && Array.isArray(parsed.entries)) {
+                zipManifestCache.set(share.id, parsed);
+                return parsed;
+            }
+        }
+    } catch { /* rebuild */ }
+
+    let summary: ZipArchiveSummary | null = null;
+    if (share.folderPath) {
+        const plan = await scanDirectoryForZip(share.folderPath).catch(() => null);
+        if (plan) {
+            summary = {
+                totalFiles: plan.fileCount,
+                totalUncompressed: plan.totalRawBytes,
+                entries: plan.entries.slice(0, 5000).map(e => ({
+                    path: e.relPath,
+                    size: e.size,
+                    compressedSize: e.size,
+                    isDir: false
+                }))
+            };
+        }
+    } else if (share.webFolderEntries) {
+        summary = {
+            totalFiles: share.webFolderEntries.length,
+            totalUncompressed: share.webFolderEntries.reduce((a, b) => a + b.size, 0),
+            entries: share.webFolderEntries.slice(0, 5000).map(e => ({
+                path: e.relPath,
+                size: e.size,
+                compressedSize: e.size,
+                isDir: false
+            }))
+        };
+    } else if (share.filePath) {
+        const detailed = await getOrBuildZipDetailed(share);
+        if (detailed) {
+            summary = {
+                totalFiles: detailed.totalFiles,
+                totalUncompressed: detailed.totalUncompressed,
+                entries: detailed.entries.map(e => ({
+                    path: e.path,
+                    size: e.size,
+                    compressedSize: e.compressedSize,
+                    isDir: e.isDir
+                }))
+            };
+        }
+    }
+
+    if (summary) {
+        zipManifestCache.set(share.id, summary);
+        try {
+            await fs.promises.writeFile(manifestPath, JSON.stringify(summary), "utf8");
+        } catch { /* non-fatal */ }
+    }
+    return summary;
+}
+
 async function handlePreviewRoute(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL) {
     const cors = {
         "Access-Control-Allow-Origin": "*",
@@ -814,55 +910,14 @@ async function handlePreviewRoute(req: http.IncomingMessage, res: http.ServerRes
     const authSuffix = activeShare.pin ? `&auth=${encodeURIComponent(computeShareAuthToken(activeShare))}` : "";
 
     if (kind === "zip") {
-        if (activeShare.folderPath) {
-            const plan = await scanDirectoryForZip(activeShare.folderPath).catch(() => null);
-            if (!plan) {
-                res.writeHead(404, { ...cors, "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "Carpeta no disponible" }));
-                return;
-            }
-            const summary = {
-                totalFiles: plan.fileCount,
-                totalUncompressed: plan.totalRawBytes,
-                entries: plan.entries.slice(0, 500).map(e => ({
-                    path: e.relPath,
-                    size: e.size,
-                    compressedSize: e.size,
-                    isDir: false
-                }))
-            };
-            res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-            res.end(JSON.stringify(summary));
+        const summary = await getOrBuildZipManifest(activeShare);
+        if (!summary) {
+            res.writeHead(404, { ...cors, "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "Vista previa ZIP no disponible" }));
             return;
         }
-        if (activeShare.webFolderEntries) {
-            const summary = {
-                totalFiles: activeShare.webFolderEntries.length,
-                totalUncompressed: activeShare.webFolderEntries.reduce((a, b) => a + b.size, 0),
-                entries: activeShare.webFolderEntries.slice(0, 500).map(e => ({
-                    path: e.relPath,
-                    size: e.size,
-                    compressedSize: e.size,
-                    isDir: false
-                }))
-            };
-            res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-            res.end(JSON.stringify(summary));
-            return;
-        }
-        if (activeShare.filePath) {
-            const summary = await inspectZipCentralDirectory(activeShare.filePath);
-            if (!summary) {
-                res.writeHead(404, { ...cors, "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "No se pudo leer el índice del ZIP" }));
-                return;
-            }
-            res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
-            res.end(JSON.stringify(summary));
-            return;
-        }
-        res.writeHead(404, { ...cors, "Content-Type": "application/json" });
-        res.end(JSON.stringify({ error: "Vista previa ZIP no disponible" }));
+        res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(summary));
         return;
     }
 
@@ -1079,8 +1134,16 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
                     : null;
 
         const buildStreamArgs = (encoder: "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264") => {
-            const args: string[] = ["-hide_banner", "-v", "error", "-fflags", "+genpts+discardcorrupt"];
+            const args: string[] = [
+                "-hide_banner", "-v", "error",
+                "-fflags", "+genpts+discardcorrupt",
+                "-probesize", "1000000",
+                "-analyzeduration", "1000000"
+            ];
             if (startSec > 0) {
+                if (copyVideo && !audioOnly) {
+                    args.push("-noaccurate_seek");
+                }
                 args.push("-ss", startSec.toFixed(2));
             }
             args.push("-i", sourceInput);
@@ -1124,7 +1187,11 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
             }
             args.push(
                 "-avoid_negative_ts", "make_zero",
+                "-muxdelay", "0",
+                "-muxpreload", "0",
                 "-max_muxing_queue_size", "1024",
+                "-flush_packets", "1",
+                "-frag_duration", "500000",
                 "-movflags", "frag_keyframe+empty_moov+default_base_moof",
                 "-f", "mp4",
                 "pipe:1"
@@ -1363,6 +1430,412 @@ async function handleSubtitleRoute(req: http.IncomingMessage, res: http.ServerRe
     res.end("Not found");
 }
 
+function normalizeRelZipPath(raw: string): string | null {
+    const cleaned = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
+    if (!cleaned || cleaned.includes("\0")) return null;
+    const parts = cleaned.split("/");
+    if (parts.some(p => !p || p === "." || p === "..")) return null;
+    return parts.join("/");
+}
+
+function resolveFolderEntryAbsPath(folderPath: string, relPath: string): string | null {
+    const resolvedRoot = path.resolve(folderPath);
+    const rootName = path.basename(resolvedRoot) || "carpeta";
+    const prefix = `${rootName}/`;
+    const subRel = relPath.startsWith(prefix) ? relPath.slice(prefix.length) : relPath;
+    if (!subRel) return null;
+    const abs = path.resolve(resolvedRoot, ...subRel.split("/"));
+    const rootWithSep = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+    if (!abs.startsWith(rootWithSep)) return null;
+    return abs;
+}
+
+async function handleDownloadEntryRoute(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL) {
+    const corsHeaders = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Range, Content-Type",
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges"
+    };
+    if (req.method === "OPTIONS") {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { ...corsHeaders, "Content-Type": "text/plain" });
+        res.end("Method Not Allowed");
+        return;
+    }
+
+    const match = /^\/dl-entry\/([A-Za-z0-9_-]{12,64})$/.exec(parsedUrl.pathname);
+    const share = match ? sharesByToken.get(match[1]) : undefined;
+    const avail = checkShareAvailability(share);
+    if (!avail.ok) {
+        res.writeHead(avail.code, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end(avail.reason);
+        return;
+    }
+    const activeShare = share!;
+
+    if (!verifyShareAuth(req, parsedUrl, activeShare)) {
+        res.writeHead(401, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end("PIN required");
+        return;
+    }
+
+    const relPath = normalizeRelZipPath(parsedUrl.searchParams.get("path") || "");
+    if (!relPath) {
+        res.writeHead(400, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Ruta de archivo inválida.");
+        return;
+    }
+
+    const fileName = relPath.split("/").pop() || "archivo";
+    const rawMime = inferMimeType(fileName);
+    const encodedName = encodeURIComponent(fileName).replace(/['()]/g, escape).replace(/\*/g, "%2A");
+    const asciiFallback = fileName.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "'");
+    const baseHeaders: Record<string, string | number> = {
+        ...corsHeaders,
+        "Content-Type": rawMime,
+        "Content-Disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+    };
+
+    const onEntryDone = () => {
+        activeShare.activeDownloaders = Math.max(0, activeShare.activeDownloaders - 1);
+    };
+
+    if (activeShare.folderPath) {
+        const absPath = resolveFolderEntryAbsPath(activeShare.folderPath, relPath);
+        if (!absPath) {
+            res.writeHead(403, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Ruta no permitida.");
+            return;
+        }
+        let stat: fs.Stats;
+        try {
+            stat = await fs.promises.stat(absPath);
+            if (!stat.isFile()) throw new Error("Not a file");
+        } catch {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Archivo no encontrado.");
+            return;
+        }
+        const totalSize = stat.size;
+        if (totalSize === 0) {
+            res.writeHead(200, { ...baseHeaders, "Accept-Ranges": "bytes", "Content-Length": 0 });
+            res.end();
+            return;
+        }
+        const range = parseByteRange(req.headers.range, totalSize);
+        if (range.invalid) {
+            res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
+            res.end();
+            return;
+        }
+        const headers: Record<string, string | number> = {
+            ...baseHeaders,
+            "Accept-Ranges": "bytes",
+            "Content-Length": range.end - range.start + 1
+        };
+        if (range.partial) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${totalSize}`;
+        res.writeHead(range.partial ? 206 : 200, headers);
+        if (req.method === "HEAD") { res.end(); return; }
+
+        activeShare.activeDownloaders++;
+        let done = false;
+        const finishOnce = () => { if (!done) { done = true; onEntryDone(); } };
+        res.socket?.setNoDelay(true);
+        const stream = fs.createReadStream(absPath, { start: range.start, end: range.end, highWaterMark: 256 * 1024 });
+        stream.on("data", c => { activeShare.bytesServed += c.length; });
+        stream.on("error", () => { finishOnce(); if (!res.headersSent) res.writeHead(500); res.destroy(); });
+        res.on("close", () => { stream.destroy(); finishOnce(); });
+        stream.on("end", finishOnce);
+        stream.pipe(res);
+        return;
+    }
+
+    if (activeShare.webFolderEntries?.length) {
+        const entry = activeShare.webFolderEntries.find(e => e.relPath === relPath);
+        if (!entry) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Archivo no encontrado.");
+            return;
+        }
+        const totalSize = entry.size;
+        if (totalSize === 0) {
+            res.writeHead(200, { ...baseHeaders, "Accept-Ranges": "bytes", "Content-Length": 0 });
+            res.end();
+            return;
+        }
+        const range = parseByteRange(req.headers.range, totalSize);
+        if (range.invalid) {
+            res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
+            res.end();
+            return;
+        }
+        const headers: Record<string, string | number> = {
+            ...baseHeaders,
+            "Accept-Ranges": "bytes",
+            "Content-Length": range.end - range.start + 1
+        };
+        if (range.partial) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${totalSize}`;
+        res.writeHead(range.partial ? 206 : 200, headers);
+        if (req.method === "HEAD") { res.end(); return; }
+
+        activeShare.activeDownloaders++;
+        let done = false;
+        let closed = false;
+        const finishOnce = () => { if (!done) { done = true; onEntryDone(); } };
+        res.on("close", () => { closed = true; finishOnce(); });
+
+        try {
+            let offset = range.start;
+            while (offset <= range.end && !closed && !res.destroyed) {
+                const chunkEnd = Math.min(offset + BRIDGE_CHUNK_SIZE, range.end + 1);
+                const buf = await requestBridgeChunk(activeShare.id, offset, chunkEnd, entry.shareEntryIndex);
+                if (closed || res.destroyed || buf.length === 0) break;
+                activeShare.bytesServed += buf.length;
+                if (!res.write(buf)) {
+                    await new Promise<void>(resolve => {
+                        const onReady = () => {
+                            res.off("drain", onReady);
+                            res.off("close", onReady);
+                            res.off("error", onReady);
+                            resolve();
+                        };
+                        res.once("drain", onReady);
+                        res.once("close", onReady);
+                        res.once("error", onReady);
+                    });
+                }
+                offset += buf.length;
+            }
+            if (!closed && !res.destroyed) res.end();
+        } catch {
+            if (!res.destroyed) res.destroy();
+        } finally {
+            finishOnce();
+        }
+        return;
+    }
+
+    if (activeShare.filePath) {
+        const detailed = await getOrBuildZipDetailed(activeShare);
+        const entry = detailed?.entries.find(e => !e.isDir && e.path === relPath);
+        if (!entry) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Archivo no encontrado dentro del ZIP.");
+            return;
+        }
+        let rangeReq: { start: number; end: number; } | undefined;
+        let isPartial = false;
+        if (entry.method === 0 && entry.size > 0 && req.headers.range) {
+            const parsedRange = parseByteRange(req.headers.range, entry.size);
+            if (parsedRange.invalid) {
+                res.writeHead(416, { "Content-Range": `bytes */${entry.size}` });
+                res.end();
+                return;
+            }
+            rangeReq = { start: parsedRange.start, end: parsedRange.end };
+            isPartial = parsedRange.partial;
+        }
+        const opened = await openZipEntryStream(activeShare.filePath, entry, rangeReq);
+        if (!opened) {
+            res.writeHead(415, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Método de compresión ZIP no soportado para extracción directa.");
+            return;
+        }
+        const headers: Record<string, string | number> = {
+            ...baseHeaders,
+            "Accept-Ranges": opened.supportsRange ? "bytes" : "none",
+            "Content-Length": opened.contentLength
+        };
+        if (isPartial && opened.supportsRange) {
+            headers["Content-Range"] = `bytes ${opened.rangeStart}-${opened.rangeEnd}/${entry.size}`;
+        }
+        res.writeHead(isPartial && opened.supportsRange ? 206 : 200, headers);
+        if (req.method === "HEAD") {
+            opened.stream.destroy();
+            res.end();
+            return;
+        }
+        activeShare.activeDownloaders++;
+        let done = false;
+        const finishOnce = () => { if (!done) { done = true; onEntryDone(); } };
+        res.socket?.setNoDelay(true);
+        opened.stream.on("data", c => { activeShare.bytesServed += c.length; });
+        opened.stream.on("error", () => { finishOnce(); res.destroy(); });
+        res.on("close", () => { opened.stream.destroy(); finishOnce(); });
+        opened.stream.on("end", finishOnce);
+        opened.stream.pipe(res);
+        return;
+    }
+
+    res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Archivo no disponible.");
+}
+
+async function handleDownloadSelectiveZipRoute(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL) {
+    const corsHeaders = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type"
+    };
+    if (req.method === "OPTIONS") {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+    }
+    if (req.method !== "POST") {
+        res.writeHead(405, { ...corsHeaders, "Content-Type": "text/plain" });
+        res.end("Method Not Allowed");
+        return;
+    }
+
+    const match = /^\/dl-zip\/([A-Za-z0-9_-]{12,64})$/.exec(parsedUrl.pathname);
+    const share = match ? sharesByToken.get(match[1]) : undefined;
+    const avail = checkShareAvailability(share);
+    if (!avail.ok) {
+        res.writeHead(avail.code, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end(avail.reason);
+        return;
+    }
+    const activeShare = share!;
+
+    if (!verifyShareAuth(req, parsedUrl, activeShare)) {
+        res.writeHead(401, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end("PIN required");
+        return;
+    }
+
+    const bodyChunks: Buffer[] = [];
+    let bodyBytes = 0;
+    for await (const chunk of req) {
+        const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bodyBytes += b.length;
+        if (bodyBytes > 2 * 1024 * 1024) {
+            res.writeHead(413, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Selección demasiado grande.");
+            return;
+        }
+        bodyChunks.push(b);
+    }
+    const rawBody = Buffer.concat(bodyChunks).toString("utf8");
+    let rawPaths: unknown = [];
+    const ct = String(req.headers["content-type"] || "").toLowerCase();
+    try {
+        if (ct.includes("application/json")) {
+            const parsed = JSON.parse(rawBody);
+            rawPaths = parsed?.paths;
+        } else {
+            const params = new URLSearchParams(rawBody);
+            const pVal = params.get("paths");
+            if (pVal) rawPaths = JSON.parse(pVal);
+        }
+    } catch {
+        rawPaths = [];
+    }
+
+    const selectedSet = new Set<string>();
+    if (Array.isArray(rawPaths)) {
+        for (const p of rawPaths) {
+            const norm = normalizeRelZipPath(String(p || ""));
+            if (norm) selectedSet.add(norm);
+        }
+    }
+    if (selectedSet.size === 0) {
+        res.writeHead(400, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Selecciona al menos un archivo.");
+        return;
+    }
+
+    const baseZipName = activeShare.filename.replace(/\.zip$/i, "") || "archivos";
+    const dlName = `${baseZipName}-seleccion.zip`;
+    const encodedName = encodeURIComponent(dlName).replace(/['()]/g, escape).replace(/\*/g, "%2A");
+    const asciiFallback = dlName.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "'");
+
+    let zipResult: { stream: NodeJS.ReadableStream; totalZipBytes: number; } | null = null;
+    if (activeShare.folderPath) {
+        const plan = await scanDirectoryForZip(activeShare.folderPath).catch(() => null);
+        if (!plan) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Carpeta no disponible.");
+            return;
+        }
+        const filtered = plan.entries.filter(e => selectedSet.has(e.relPath));
+        if (filtered.length === 0) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Ningún archivo seleccionado coincide.");
+            return;
+        }
+        zipResult = createZipArchiveStream(filtered, undefined, n => { activeShare.bytesServed += n; });
+    } else if (activeShare.webFolderEntries?.length) {
+        const filtered = activeShare.webFolderEntries.filter(e => selectedSet.has(e.relPath));
+        if (filtered.length === 0) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Ningún archivo seleccionado coincide.");
+            return;
+        }
+        zipResult = createZipArchiveStream(
+            filtered,
+            (entryIdx, start, end) => requestBridgeChunk(activeShare.id, start, end, entryIdx),
+            n => { activeShare.bytesServed += n; }
+        );
+    } else if (activeShare.filePath) {
+        const detailed = await getOrBuildZipDetailed(activeShare);
+        const filtered = detailed?.entries.filter(e => !e.isDir && selectedSet.has(e.path)) || [];
+        if (filtered.length === 0) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Ningún archivo seleccionado coincide.");
+            return;
+        }
+        const byPath = new Map(filtered.map(e => [e.path, e]));
+        const fp = activeShare.filePath;
+        zipResult = createZipArchiveStream(
+            filtered.map(e => ({ relPath: e.path, size: e.size, mtimeMs: Date.now() })),
+            undefined,
+            n => { activeShare.bytesServed += n; },
+            async srcEntry => {
+                const detail = byPath.get(srcEntry.relPath);
+                if (!detail) return null;
+                const opened = await openZipEntryStream(fp, detail);
+                return opened ? opened.stream : null;
+            }
+        );
+    }
+
+    if (!zipResult) {
+        res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+        res.end("No se pudo generar el archivo ZIP.");
+        return;
+    }
+
+    res.writeHead(200, {
+        ...corsHeaders,
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
+        "Content-Length": zipResult.totalZipBytes,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+    });
+    activeShare.activeDownloaders++;
+    let done = false;
+    const finishOnce = () => {
+        if (!done) {
+            done = true;
+            activeShare.activeDownloaders = Math.max(0, activeShare.activeDownloaders - 1);
+        }
+    };
+    res.socket?.setNoDelay(true);
+    zipResult.stream.on("error", () => { finishOnce(); res.destroy(); });
+    res.on("close", () => { (zipResult!.stream as { destroy?: () => void }).destroy?.(); finishOnce(); });
+    zipResult.stream.on("end", finishOnce);
+    zipResult.stream.pipe(res);
+}
+
 export async function ensureHttpServer(): Promise<{ port: number; }> {
     if (server && localPort) {
         return { port: localPort };
@@ -1468,6 +1941,16 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
 
         if (parsed.pathname.startsWith("/osubs/") || parsed.pathname.startsWith("/subs/") || parsed.pathname.startsWith("/sub/")) {
             void handleSubtitleRoute(req, res, parsed);
+            return;
+        }
+
+        if (parsed.pathname.startsWith("/dl-entry/")) {
+            void handleDownloadEntryRoute(req, res, parsed);
+            return;
+        }
+
+        if (parsed.pathname.startsWith("/dl-zip/")) {
+            void handleDownloadSelectiveZipRoute(req, res, parsed);
             return;
         }
 
@@ -1978,6 +2461,9 @@ export function registerShare(input: {
         }
         void fetchOpenSubtitlesForShare(record).catch(() => { /* optional warmup */ });
     }
+    if (record.folderPath || record.webFolderEntries?.length || ZIP_EXT_RE.test(record.filename)) {
+        void getOrBuildZipManifest(record).catch(() => { /* optional manifest pre-build */ });
+    }
     return { ...record, pin: undefined };
 }
 
@@ -2031,6 +2517,7 @@ export function updateShareStatus(id: string, status: ShareRecord["status"]): Sh
         sharesById.delete(id);
         clearSubtitleCacheForShare(id);
         clearWatchRoomsForToken(share.token);
+        deleteZipManifest(id);
     }
     saveSharesMeta();
     return { ...share, hasPin: Boolean(share.pin), pin: undefined };
