@@ -2555,8 +2555,8 @@ export const WATCH_PLAYER_JS = `(() => {
 
       let viewMode = "list";
       try { if (localStorage.getItem("dp2p_exp_view") === "grid") viewMode = "grid"; } catch {}
-      let vidAsideMode = "list";
-      try { if (localStorage.getItem("dp2p_vid_view") === "posters") vidAsideMode = "posters"; } catch {}
+      let vidAsideMode = "posters";
+      try { if (localStorage.getItem("dp2p_vid_view") === "list") vidAsideMode = "list"; } catch {}
 
       let allFiles = [];
       let videoFiles = [];
@@ -4010,8 +4010,8 @@ export function renderWatchPlayerHtml(params: {
     display: flex;
     align-items: stretch;
     justify-content: center;
-    gap: 20px;
-    width: min(1260px, 96vw);
+    gap: 22px;
+    width: min(1480px, 96vw);
     height: calc(100vh - 52px);
   }
   .exp-card { flex: 1; min-width: 0; width: auto; height: 100%; }
@@ -4077,7 +4077,7 @@ export function renderWatchPlayerHtml(params: {
   .exp-ico.t-exec { color: #f472b6; }
   .exp-ico.t-file { color: #94a3b8; }
   .exp-videos-aside {
-    width: 276px;
+    width: 420px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -4168,7 +4168,7 @@ export function renderWatchPlayerHtml(params: {
   }
   .vid-poster-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
   }
   .vid-poster-card {
