@@ -419,6 +419,7 @@ code {
   background: rgba(13, 17, 23, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--text-muted);
+  font-family: inherit;
   font-size: 0.8rem;
   font-weight: 700;
   white-space: nowrap;
@@ -1599,4 +1600,157 @@ section {
   .docs-layout { grid-template-columns: 1fr; padding: 20px 16px 60px; }
   .docs-sidebar { position: static; flex-direction: row; flex-wrap: wrap; }
   .docs-side-title { width: 100%; }
+}
+
+/* =====================================================================
+   MODAL DE INSTALACIÓN LINUX
+   ===================================================================== */
+.linux-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(5, 8, 14, 0.72);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+.linux-modal-backdrop.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.linux-modal-card {
+  width: 100%;
+  max-width: 560px;
+  padding: 24px 26px;
+  border-radius: 18px;
+  background: rgba(13, 18, 28, 0.96);
+  border: 1px solid rgba(0, 212, 255, 0.28);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 40px rgba(0, 212, 255, 0.1);
+  transform: translateY(10px) scale(0.98);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  text-align: left;
+}
+.linux-modal-backdrop.open .linux-modal-card {
+  transform: translateY(0) scale(1);
+}
+.linux-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.linux-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--accent);
+}
+.linux-modal-title-wrap h3 {
+  margin: 0;
+  font-size: 1.12rem;
+  font-weight: 800;
+  color: #fff;
+}
+.linux-modal-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e6edf3;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.linux-modal-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: var(--accent);
+}
+.linux-modal-desc {
+  margin: 0 0 14px;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.linux-cmd-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  margin-bottom: 16px;
+}
+.linux-cmd-box code {
+  flex: 1;
+  min-width: 0;
+  font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  font-size: 0.82rem;
+  color: #7ee787;
+  word-break: break-all;
+  user-select: all;
+}
+.linux-copy-btn {
+  flex-shrink: 0;
+  padding: 8px 14px;
+  border-radius: 9px;
+  border: none;
+  background: linear-gradient(135deg, var(--accent-2), var(--accent));
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+.linux-copy-btn:hover {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+.linux-pkg-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.linux-pkg-lbl {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.linux-pkg-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.linux-pkg-btn {
+  flex: 1;
+  min-width: 190px;
+  text-align: center;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e6edf3;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+.linux-pkg-btn:hover {
+  border-color: var(--accent);
+  background: rgba(0, 212, 255, 0.1);
+  color: #fff;
 }

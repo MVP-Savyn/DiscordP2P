@@ -534,4 +534,33 @@
       } catch {}
     });
   });
+
+  /* =====================================================================
+     6. MODAL DE INSTALACIÓN LINUX
+     ===================================================================== */
+  const linuxModal = document.getElementById("linuxModal");
+  const btnLinuxCascade = document.getElementById("btnLinuxCascade");
+  const linuxModalClose = document.getElementById("linuxModalClose");
+
+  const openLinuxModal = () => {
+    if (!linuxModal) return;
+    linuxModal.classList.add("open");
+    linuxModal.setAttribute("aria-hidden", "false");
+  };
+  const closeLinuxModal = () => {
+    if (!linuxModal) return;
+    linuxModal.classList.remove("open");
+    linuxModal.setAttribute("aria-hidden", "true");
+  };
+
+  btnLinuxCascade?.addEventListener("click", openLinuxModal);
+  linuxModalClose?.addEventListener("click", closeLinuxModal);
+  linuxModal?.addEventListener("click", e => {
+    if (e.target === linuxModal) closeLinuxModal();
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && linuxModal?.classList.contains("open")) {
+      closeLinuxModal();
+    }
+  });
 })();
