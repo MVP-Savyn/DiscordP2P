@@ -993,7 +993,7 @@ async function handlePreviewRoute(req: http.IncomingMessage, res: http.ServerRes
             res.end(JSON.stringify({ error: "Vista previa ZIP no disponible" }));
             return;
         }
-        res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, max-age=300" });
         res.end(JSON.stringify(summary));
         return;
     }
@@ -1001,7 +1001,7 @@ async function handlePreviewRoute(req: http.IncomingMessage, res: http.ServerRes
     if (kind === "posters") {
         const cached = zipPostersCache.get(activeShare.id);
         if (cached) {
-            res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+            res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, max-age=300" });
             res.end(JSON.stringify({ posters: cached }));
             return;
         }
@@ -1026,7 +1026,7 @@ async function handlePreviewRoute(req: http.IncomingMessage, res: http.ServerRes
         };
         await Promise.all(Array.from({ length: Math.min(4, videoEntries.length) }, () => worker()));
         zipPostersCache.set(activeShare.id, posters);
-        res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.writeHead(200, { ...cors, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, max-age=300" });
         res.end(JSON.stringify({ posters }));
         return;
     }
@@ -1197,7 +1197,7 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
             res.end(JSON.stringify({ viewerKind, duration: 0, directPlayable: fallbackDirectPlayable, audioTracks: [], subtitleTracks: [], chapters: [], tmdb }));
             return;
         }
-        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, max-age=300" });
         res.end(JSON.stringify({
             ...meta,
             viewerKind,
@@ -1460,7 +1460,7 @@ async function handleSubtitleRoute(req: http.IncomingMessage, res: http.ServerRe
         if (entryParam) qsParts.push(`entry=${encodeURIComponent(entryParam)}`);
         const authQs = qsParts.length ? `?${qsParts.join("&")}` : "";
         const tracks = await fetchOpenSubtitlesForShare(targetShare).catch(() => []);
-        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, max-age=600" });
         res.end(JSON.stringify({
             tracks: tracks.map(t => ({
                 ...t,
@@ -1526,7 +1526,7 @@ async function handleSubtitleRoute(req: http.IncomingMessage, res: http.ServerRe
             ...corsHeaders,
             "Content-Type": "text/vtt; charset=utf-8",
             "Content-Length": vtt.length,
-            "Cache-Control": "no-store"
+            "Cache-Control": "private, max-age=600"
         });
         res.end(req.method === "HEAD" ? undefined : vtt);
         return;
@@ -1563,7 +1563,7 @@ async function handleSubtitleRoute(req: http.IncomingMessage, res: http.ServerRe
             ...corsHeaders,
             "Content-Type": "text/vtt; charset=utf-8",
             "Content-Length": vtt.length,
-            "Cache-Control": "no-store"
+            "Cache-Control": "private, max-age=600"
         });
         res.end(req.method === "HEAD" ? undefined : vtt);
         return;
@@ -2005,10 +2005,11 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
         }
 
         if (parsed.pathname === "/watch.js") {
+            const hasVer = Boolean(parsed.searchParams.get("v"));
             res.writeHead(200, {
                 "Content-Type": "application/javascript; charset=utf-8",
                 "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "no-store"
+                "Cache-Control": hasVer ? "public, max-age=86400, immutable" : "public, max-age=300"
             });
             res.end(req.method === "HEAD" ? undefined : WATCH_PLAYER_JS);
             return;
@@ -2101,6 +2102,9 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
 
         void handleDownloadRoute(req, res, parsed);
     });
+
+    server.keepAliveTimeout = 65000;
+    server.headersTimeout = 66000;
 
     await new Promise<void>((resolve, reject) => {
         server!.once("error", reject);

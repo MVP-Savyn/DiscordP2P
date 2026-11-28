@@ -985,8 +985,10 @@ export const WATCH_PLAYER_JS = `(() => {
   const scheduleHeartbeat = () => {
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
     if (roomPollingStopped) return;
-    const intervalMs = (currentRoom || viewerTotal > 1) ? 1500 : 3500;
+    if (document.hidden && !currentRoom) return;
+    const intervalMs = currentRoom ? 1500 : (viewerTotal > 1 ? 5000 : 15000);
     heartbeatTimer = setTimeout(async () => {
+      if (document.hidden && !currentRoom) return;
       if (currentRoom && currentRoom.isHost) {
         await roomAction("heartbeat", {
           roomId: currentRoom.roomId,
@@ -1001,6 +1003,11 @@ export const WATCH_PLAYER_JS = `(() => {
       scheduleHeartbeat();
     }, intervalMs);
   };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !roomPollingStopped && (viewerKind === "video" || viewerKind === "audio")) {
+      scheduleHeartbeat();
+    }
+  });
 
   const createSvgEl = (paths, size = 18) => {
     const ns = "http://www.w3.org/2000/svg";
@@ -1463,7 +1470,31 @@ export const WATCH_PLAYER_JS = `(() => {
     };
   }
 
+  let openSubsFetching = false;
+  const ensureOpenSubtitlesLoaded = () => {
+    if (openSubsLoaded || openSubsFetching || viewerKind !== "video") return;
+    openSubsFetching = true;
+    fetch(OSUBS_URL)
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        openSubsLoaded = true;
+        openSubsFetching = false;
+        if (d && Array.isArray(d.tracks)) {
+          openSubsTracks = d.tracks;
+          if (activeMenu === "sub") {
+            subBtn.click();
+            subBtn.click();
+          }
+        }
+      })
+      .catch(() => {
+        openSubsLoaded = true;
+        openSubsFetching = false;
+      });
+  };
+
   subBtn.onclick = () => {
+    ensureOpenSubtitlesLoaded();
     const PRIORITY_LANGS = ["Español", "Español (Latino)", "Inglés"];
 
     const originRank = o => (o === "native" ? 0 : (o === "local" ? 1 : 2));
@@ -3185,23 +3216,6 @@ export const WATCH_PLAYER_JS = `(() => {
 
     if (initSubTrack >= 0) {
       void selectSubtitleTrack(initSubTrack, true);
-      setTimeout(prefetchOtherSubtitles, 500);
-    }
-
-    if (viewerKind === "video") {
-      fetch(OSUBS_URL)
-        .then(r => (r.ok ? r.json() : null))
-        .then(d => {
-          openSubsLoaded = true;
-          if (d && Array.isArray(d.tracks)) {
-            openSubsTracks = d.tracks;
-            if (activeMenu === "sub") {
-              subBtn.click();
-              subBtn.click();
-            }
-          }
-        })
-        .catch(() => { openSubsLoaded = true; });
     }
 
     scheduleHeartbeat();
@@ -3209,11 +3223,24 @@ export const WATCH_PLAYER_JS = `(() => {
     scheduleRpcUpdates();
   };
 
-  metaReadyPromise = fetch(META_URL)
-    .then(r => (r.ok ? r.json() : null))
-    .catch(() => null)
-    .then(data => initPlayback(data));
+  if (INITIAL_KIND !== "video" && INITIAL_KIND !== "audio") {
+    metaReadyPromise = initPlayback({ viewerKind: INITIAL_KIND });
+  } else {
+    metaReadyPromise = fetch(META_URL)
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then(data => initPlayback(data));
+  }
 })();`;
+
+export const WATCH_JS_VERSION = (() => {
+    let h = 2166136261;
+    for (let i = 0; i < WATCH_PLAYER_JS.length; i++) {
+        h ^= WATCH_PLAYER_JS.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+})();
 
 export function renderPinPromptHtml(params: {
     token: string;
@@ -4720,7 +4747,7 @@ export function renderWatchPlayerHtml(params: {
       <div class="info-line" id="infoText"></div>
     </div>
   </div>
-  <script src="/watch.js" defer></script>
+  <script src="/watch.js?v=${WATCH_JS_VERSION}" defer></script>
 </body>
 </html>`;
 }

@@ -224,12 +224,17 @@ async fn handle_health() -> impl IntoResponse {
     Json(serde_json::json!({ "ok": true }))
 }
 
-async fn handle_watch_js(method: Method) -> Response {
+async fn handle_watch_js(Query(query): Query<HashMap<String, String>>, method: Method) -> Response {
+    let cc = if query.contains_key("v") {
+        "public, max-age=86400, immutable"
+    } else {
+        "public, max-age=300"
+    };
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
         .header("X-Content-Type-Options", "nosniff")
-        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CACHE_CONTROL, cc)
         .body(if method == Method::HEAD {
             Body::empty()
         } else {
