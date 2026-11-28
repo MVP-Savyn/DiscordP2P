@@ -21,6 +21,7 @@ mkdir -p "$WORK_DIR/resources"
 
 cp -Rf "$ADDON_DIST/"* "$WORK_DIR/root/Library/Application Support/DiscordP2P/addon-dist/"
 cp "$ROOT_DIR/installer/macos/postinstall" "$WORK_DIR/scripts/postinstall"
+cp "$ROOT_DIR/installer/assets/discordp2p.png" "$WORK_DIR/resources/logo.png"
 chmod 755 "$WORK_DIR/scripts/postinstall"
 
 cat > "$WORK_DIR/resources/welcome.html" <<'EOF'
@@ -55,6 +56,8 @@ cat > "$WORK_DIR/distribution.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
   <title>DiscordP2P $VERSION</title>
+  <background file="logo.png" alignment="bottomleft" scaling="none"/>
+  <background-darkAqua file="logo.png" alignment="bottomleft" scaling="none"/>
   <welcome file="welcome.html" mime-type="text/html"/>
   <conclusion file="conclusion.html" mime-type="text/html"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>

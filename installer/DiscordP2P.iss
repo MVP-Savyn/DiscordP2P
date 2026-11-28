@@ -29,11 +29,12 @@ DisableDirPage=auto
 PrivilegesRequired=lowest
 OutputDir=..\release-out
 OutputBaseFilename=DiscordP2P-Installer
+SetupIconFile=assets\discordp2p.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName={#MyAppName}
-UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayIcon={app}\discordp2p.ico
 CloseApplications=no
 RestartIfNeededByRun=no
 ArchitecturesAllowed=x64compatible
@@ -73,8 +74,9 @@ Name: "autostart"; Description: "Iniciar silenciosamente en segundo plano al enc
 Name: "desktopicon"; Description: "Crear acceso directo en el Escritorio"; Components: standalone
 
 [Files]
-; License & Helper CLI (always installed)
+; License, Icon & Helper CLI (always installed)
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "assets\discordp2p.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\release-out\DiscordP2P-VencordHelper.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Mode 5: Standalone Rust binary (Sin parchear Discord)

@@ -373,10 +373,24 @@ code {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
+  z-index: 10;
+}
+.cascade-cta::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 0;
+  pointer-events: none;
+}
+.cascade-cta:hover::after {
+  height: 80px;
+  pointer-events: auto;
 }
 .main-cta-btn {
   position: relative;
-  z-index: 3;
+  z-index: 4;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -400,47 +414,55 @@ code {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  background: rgba(13, 17, 23, 0.95);
+  justify-content: center;
+  gap: 7px;
+  background: rgba(13, 17, 23, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--text-muted);
-  font-size: 0.76rem;
+  font-size: 0.8rem;
   font-weight: 700;
   white-space: nowrap;
+  text-decoration: none;
   opacity: 0;
   pointer-events: none;
-  transition: all 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: top 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.22s ease, border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
 }
 .cascade-sub-1 {
   width: 90%;
-  padding: 7px 14px;
+  padding: 8px 14px;
   border-radius: 0 0 12px 12px;
+  top: 10px;
+  z-index: 3;
+}
+.cascade-sub-2 {
+  width: 84%;
+  padding: 8px 14px;
+  border-radius: 0 0 10px 10px;
   top: 10px;
   z-index: 2;
 }
-.cascade-sub-2 {
-  width: 86%;
-  padding: 6px 14px;
-  border-radius: 0 0 10px 10px;
-  top: 10px;
-  z-index: 1;
-  justify-content: center;
-  font-size: 0.72rem;
-  text-decoration: none;
-  color: var(--text-muted);
-}
-.cascade-cta:hover .cascade-sub { opacity: 1; }
-.cascade-cta:hover .cascade-sub-1 { top: calc(100% - 6px); border-color: var(--accent); color: #fff; }
-.cascade-cta:hover .cascade-sub-2 {
-  top: calc(100% + 26px);
+.cascade-cta:hover .cascade-sub,
+.cascade-cta:focus-within .cascade-sub {
+  opacity: 1;
   pointer-events: auto;
   cursor: pointer;
 }
+.cascade-cta:hover .cascade-sub-1,
+.cascade-cta:focus-within .cascade-sub-1 {
+  top: calc(100% - 4px);
+  color: #e6edf3;
+}
+.cascade-cta:hover .cascade-sub-2,
+.cascade-cta:focus-within .cascade-sub-2 {
+  top: calc(100% + 32px);
+  color: #e6edf3;
+}
+.cascade-sub-1:hover,
 .cascade-sub-2:hover {
   border-color: var(--accent);
-  color: var(--accent);
-  background: rgba(13, 17, 23, 0.98);
+  color: #fff;
+  background: rgba(18, 26, 38, 0.99);
+  box-shadow: 0 4px 16px rgba(0, 212, 255, 0.18);
 }
 .tag-mini {
   padding: 2px 7px;

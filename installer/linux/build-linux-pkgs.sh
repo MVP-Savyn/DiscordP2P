@@ -22,8 +22,10 @@ mkdir -p "$DEB_ROOT/DEBIAN"
 mkdir -p "$DEB_ROOT/usr/share/discordp2p/addon-dist"
 mkdir -p "$DEB_ROOT/usr/bin"
 mkdir -p "$DEB_ROOT/usr/share/applications"
+mkdir -p "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
 
 cp -f "$ADDON_DIST/"* "$DEB_ROOT/usr/share/discordp2p/addon-dist/"
+cp -f "$ROOT_DIR/installer/assets/discordp2p.png" "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/discordp2p.png"
 cp -f "$ROOT_DIR/installer/linux/install.sh" "$DEB_ROOT/usr/bin/discordp2p-install"
 chmod 755 "$DEB_ROOT/usr/bin/discordp2p-install"
 
@@ -32,6 +34,7 @@ cat > "$DEB_ROOT/usr/share/applications/discordp2p-setup.desktop" <<'EOF'
 Name=DiscordP2P Setup
 Comment=Instalar o reparar DiscordP2P en Discord (Vencord / Equicord)
 Exec=/usr/bin/discordp2p-install
+Icon=discordp2p
 Terminal=true
 Type=Application
 Categories=Network;Utility;
@@ -96,6 +99,7 @@ cp -a usr %{buildroot}/
 /usr/share/discordp2p/addon-dist/*
 /usr/bin/discordp2p-install
 /usr/share/applications/discordp2p-setup.desktop
+/usr/share/icons/hicolor/256x256/apps/discordp2p.png
 
 %post
 if [ -n "\${SUDO_USER:-}" ] && [ "\${SUDO_USER}" != "root" ]; then
