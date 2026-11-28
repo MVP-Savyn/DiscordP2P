@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Documentación // DiscordP2P</title>
+  <meta name="description" content="Guía completa de DiscordP2P: métodos de envío, explorador de carpetas y ZIP con descargas paralelas, reproductor estilo mpv, subtítulos OpenSubtitles, Watch Together!, seguridad y optimizaciones." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="cyber">
+  <div class="ambient-light light-top-left" aria-hidden="true"></div>
+  <div class="ambient-light light-mid-right" aria-hidden="true"></div>
+  <div class="ambient-light light-bottom-center" aria-hidden="true"></div>
+
+  <nav class="top-nav">
+    <div class="nav-left">
+      <a href="index.html" class="nav-pill" title="Volver a la página de descarga">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2Zm4.7 10.7a1 1 0 0 1-1.4 0L13 10.4V17a1 1 0 0 1-2 0v-6.6l-2.3 2.3a1 1 0 0 1-1.4-1.4l4-4a1 1 0 0 1 1.4 0l4 4a1 1 0 0 1 0 1.4Z"/></svg>
+        <span>DiscordP2P</span>
+      </a>
+      <a href="index.html#sec-install" class="nav-pill nav-pill-ghost">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+        <span>Descargar</span>
+      </a>
+      <a href="https://github.com/MVP-Savyn/DiscordP2P" target="_blank" rel="noopener" class="nav-pill nav-pill-ghost">
+        <span>GitHub</span>
+      </a>
+    </div>
+    <div class="nav-right">
+      <div class="circles-tray open" role="group" aria-label="Selector de ambiente">
+        <button type="button" class="circle-btn active" data-theme="cyber" title="Ambiente Ciber P2P"></button>
+        <button type="button" class="circle-btn" data-theme="cinema" title="Ambiente Cine Ámbar"></button>
+        <button type="button" class="circle-btn" data-theme="discord" title="Ambiente Discord Blurple"></button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="docs-layout">
+    <aside class="docs-sidebar" aria-label="Índice de documentación">
+      <div class="docs-side-title">Documentación</div>
+      <a href="#doc-metodos" class="docs-side-link active">Métodos de envío</a>
+      <a href="#doc-explorador" class="docs-side-link">Explorador de carpetas y ZIP</a>
+      <a href="#doc-reproductor" class="docs-side-link">Reproductor y Subtítulos</a>
+      <a href="#doc-watch-together" class="docs-side-link">Watch Together y RPC</a>
+      <a href="#doc-seguridad" class="docs-side-link">Seguridad y Privacidad</a>
+      <a href="#doc-rendimiento" class="docs-side-link">Velocidad y Optimizaciones</a>
+      <a href="#doc-instalacion" class="docs-side-link">Instalación y Rutas</a>
+      <a href="#doc-faq" class="docs-side-link">Solución de problemas</a>
+    </aside>
+
+    <main class="docs-main">
+      <section class="docs-hero">
+        <div class="section-badge-tag">MANUAL TÉCNICO Y GUÍA DE USO</div>
+        <h1>Documentación de <span class="highlight">DiscordP2P</span></h1>
+        <p>
+          Todo lo que necesitas saber sobre cómo compartir archivos sin límite de tamaño en Discord, navegar y reproducir carpetas completas desde el explorador integrado, configurar privacidad por enlace y sacar el máximo partido al reproductor estilo mpv.
+        </p>
+      </section>
+
+      <section class="docs-card" id="doc-metodos">
+        <h2>1. Métodos de envío y túnel compartido</h2>
+        <p>
+          DiscordP2P incluye 4 métodos gratuitos (0 €) seleccionables al vuelo desde la barra del chat o desde la app independiente:
+        </p>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Método</th>
+                <th>Límite</th>
+                <th>IP oculta</th>
+                <th>Requiere PC encendido</th>
+                <th>Ideal para</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Túnel Cloudflare</strong></td>
+                <td>Sin límite</td>
+                <td>Sí</td>
+                <td>Sí</td>
+                <td>Películas, carpetas grandes, streaming web y descargas paralelas</td>
+              </tr>
+              <tr>
+                <td><strong>WebRTC P2P Directo</strong></td>
+                <td>Sin límite</td>
+                <td>No (P2P)</td>
+                <td>Sí</td>
+                <td>Transferencia directa PC-a-PC a máxima velocidad de subida</td>
+              </tr>
+              <tr>
+                <td><strong>Gofile</strong></td>
+                <td>Sin límite estricto</td>
+                <td>Sí</td>
+                <td>No</td>
+                <td>Archivos grandes que deben seguir disponibles tras apagar tu PC</td>
+              </tr>
+              <tr>
+                <td><strong>Litterbox</strong></td>
+                <td>1 GB</td>
+                <td>Sí</td>
+                <td>No</td>
+                <td>Envíos rápidos temporales (1h, 12h, 24h o 72h)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Un único túnel, enlaces 100% aislados</h3>
+        <p>
+          Cuando usas <strong>Túnel Cloudflare</strong>, DiscordP2P mantiene un solo proceso <code>cloudflared</code> activo. Cada archivo o carpeta nueva que envías se añade a ese mismo túnel con su propio token aleatorio único (<code>/watch/&lt;token&gt;/...</code>). Quien abra un enlace <strong>solo puede ver y descargar los archivos de ese enlace concreto</strong>; no puede listar ni acceder a ningún otro envío de tu sesión.
+        </p>
+      </section>
+
+      <section class="docs-card" id="doc-explorador">
+        <h2>2. Explorador de carpetas y archivos .zip</h2>
+        <p>
+          Al compartir una carpeta entera o un archivo <code>.zip</code> por Túnel Cloudflare, el receptor ve un explorador web tipo Windows con fondo oscuro dinámico de bajo consumo:
+        </p>
+        <ul>
+          <li><strong>Manifiesto <code>.json</code> sin conexiones innecesarias:</strong> al crear el enlace se genera un índice ligero en <code>%APPDATA%\DiscordP2P\manifests\&lt;id&gt;.json</code> (se elimina automáticamente al revocar). Abrir el explorador solo lee ese manifiesto sin abrir ni tocar tus archivos reales hasta que alguien descarga uno.</li>
+          <li><strong>Navegación completa:</strong> botones Atrás, Adelante, Subir carpeta, ruta clicable (breadcrumbs) y filtro de búsqueda instantáneo.</li>
+          <li><strong>Vista de Lista e Iconos grandes:</strong> alterna entre tabla compacta o cuadrícula de iconos grandes, con iconos SVG propios para cada tipo de archivo (carpetas, vídeo, audio, imágenes, subtítulos, documentos/PDF, código, comprimidos y ejecutables).</li>
+          <li><strong>Descarga selectiva en ZIP:</strong> marca o desmarca carpetas y archivos concretos; el botón <code>Descargar .zip</code> genera en streaming un archivo ZIP a medida (<code>POST /dl-zip/:token</code>) solo con tu selección, sin consumir RAM.</li>
+          <li><strong>Descargas individuales en paralelo:</strong> cada archivo tiene un botón circular a la derecha (<code>GET /dl-entry/:token?path=...</code>) para bajarlo suelto y en paralelo con otros archivos sobre el mismo túnel HTTP/2/QUIC.</li>
+          <li><strong>Reproducción directa y panel lateral de vídeos:</strong> cualquier archivo de vídeo o audio se abre al clicarlo en el reproductor completo (con botón para volver al explorador). Si hay vídeos, a la derecha aparece una lista minimalista con selector de vista <strong>Carátulas TMDb</strong> (filtra grabaciones y nombres genéricos para no mostrar carátulas falsas).</li>
+        </ul>
+      </section>
+
+      <section class="docs-card" id="doc-reproductor">
+        <h2>3. Reproductor estilo mpv y Subtítulos</h2>
+        <ul>
+          <li><strong>Streaming sin pérdida (<code>-c:v copy</code>):</strong> los archivos <code>.mkv</code>, <code>.mp4</code>, <code>.webm</code> y otros formatos compatibles se remultiplexan al vuelo sin recomprimir el vídeo cuando el navegador soporta el códec.</li>
+          <li><strong>Selector de calidad con GPU automática:</strong> permite bajar a <code>1080p</code>, <code>720p</code> o <code>480p</code> usando aceleración por hardware (<code>h264_nvenc</code>, <code>h264_amf</code>, <code>h264_qsv</code>) con fallback automático a CPU (<code>libx264</code>) si la GPU no está disponible.</li>
+          <li><strong>Recuperación rápida de audio al adelantar:</strong> usa fragmentos cortos de 0.5 s (<code>-frag_duration 500000</code>, <code>-flush_packets 1</code> y <code>-noaccurate_seek</code> en remux) para que el audio vuelva casi al instante tras saltar en la barra de tiempo.</li>
+          <li><strong>Subtítulos nativos + OpenSubtitles:</strong> agrupa los subtítulos por idioma (priorizando Español, Español Latino e Inglés) con un subpanel derecho que indica el origen (<strong>Nativo</strong>, <strong>OpenSubtitles</strong> o <strong>Local</strong>). Los nativos siempre aparecen primero.</li>
+          <li><strong>Modo Sync minimalista:</strong> oculta el resto de controles y deja solo <strong>Play / Pausa</strong>, botones <code>−</code> y <code>+</code> (mantener pulsado para acelerar) y el desfase en segundos.</li>
+          <li><strong>Descarga original exacta:</strong> el botón circular de la barra inferior descarga siempre el archivo original sin modificar.</li>
+        </ul>
+
+        <h3>Atajos de teclado del reproductor</h3>
+        <div class="docs-table-wrap">
+          <table class="docs-table">
+            <thead>
+              <tr>
+                <th>Tecla</th>
+                <th>Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><span class="kbd">Espacio</span></td><td>Reproducir / Pausar</td></tr>
+              <tr><td><span class="kbd">←</span> / <span class="kbd">→</span></td><td>Retroceder / Adelantar 5 segundos</td></tr>
+              <tr><td><span class="kbd">F</span></td><td>Pantalla completa</td></tr>
+              <tr><td><span class="kbd">M</span></td><td>Silenciar / Activar sonido</td></tr>
+              <tr><td><span class="kbd">C</span></td><td>Abrir menú de subtítulos</td></tr>
+              <tr><td><span class="kbd">Z</span> / <span class="kbd">X</span></td><td>Ajustar sincronía de subtítulos (-0.1s / +0.1s)</td></tr>
+              <tr><td><span class="kbd">Esc</span></td><td>Cerrar menú o salir del modo Sync</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="docs-card" id="doc-watch-together">
+        <h2>4. Watch Together! y Rich Presence</h2>
+        <ul>
+          <li><strong>Sincronización limpia:</strong> Watch Together! sincroniza únicamente el minuto de reproducción, play/pausa y velocidad. Cada espectador mantiene su propia pista de audio, subtítulos, desfase Sync, recorte de pantalla y volumen.</li>
+          <li><strong>Rich Presence automático:</strong> el reproductor limpia el nombre del archivo, consulta TMDb y actualiza tu estado de Discord con carátula, título, temporada/episodio y contador de espectadores.</li>
+          <li><strong>Reproductor externo (VLC / mpv):</strong> el botón externo genera un archivo <code>.m3u</code> para abrir el stream directamente en tu reproductor de escritorio favorito.</li>
+        </ul>
+      </section>
+
+      <section class="docs-card" id="doc-seguridad">
+        <h2>5. Seguridad, privacidad y controles por enlace</h2>
+        <p>
+          Antes de enviar un archivo desde Discord puedes configurar tres controles rápidos encima del cajón de chat (o modificarlos después desde el panel de enlaces activos):
+        </p>
+        <ul>
+          <li><strong>PIN de acceso:</strong> protege el enlace con contraseña; la verificación usa comparación en tiempo constante y cookie <code>HttpOnly</code> aislada por token.</li>
+          <li><strong>Límite de descargas:</strong> escribe el número exacto de descargas permitidas (por defecto ilimitado). Al completarse la última descarga activa, el enlace se revoca automáticamente.</li>
+          <li><strong>Caducidad temporal:</strong> elige <code>15m</code>, <code>1h</code>, <code>6h</code>, <code>24h</code> o sin límite desde el desplegable.</li>
+          <li><strong>Enlaces efímeros:</strong> los envíos de Quick Tunnel no se persisten entre reinicios; al cerrar Discord, el túnel y todos los enlaces temporales dejan de existir.</li>
+        </ul>
+      </section>
+
+      <section class="docs-card" id="doc-rendimiento">
+        <h2>6. Velocidad y optimizaciones de red</h2>
+        <ul>
+          <li><strong>Sin tope de velocidad artificial:</strong> la velocidad en Túnel Cloudflare depende de tu subida y del nodo edge cercano (habitualmente 20–100+ MB/s) y sin límite de tamaño para descargas o streaming.</li>
+          <li><strong>Caché inmutable de <code>/watch.js</code>:</strong> el cliente web se versiona con hash (<code>/watch.js?v=...</code>) y <code>Cache-Control: public, max-age=86400, immutable</code>, descargándose una sola vez.</li>
+          <li><strong>Caché privada de metadatos y vistas previas:</strong> manifiestos ZIP, carátulas, <code>/meta/</code> y subtítulos se cachean en el navegador (5–10 min) para evitar peticiones repetidas al cambiar entre explorador y películas.</li>
+          <li><strong>Heartbeat inteligente y OpenSubtitles bajo demanda:</strong> las comprobaciones de sala se pausan si la pestaña está oculta, bajan a 15 s cuando ves algo solo, no se ejecutan en el explorador, y OpenSubtitles solo se consulta cuando abres el menú de subtítulos.</li>
+          <li><strong>Keep-Alive persistente:</strong> el servidor local mantiene sockets TCP abiertos 65 s para que <code>cloudflared</code> reutilice conexiones sin sobrecarga.</li>
+        </ul>
+      </section>
+
+      <section class="docs-card" id="doc-instalacion">
+        <h2>7. Instalación, rutas y plataformas</h2>
+        <ul>
+          <li><strong>Windows (disponible):</strong> instala automáticamente el addon sobre <strong>Vencord</strong> / <strong>Equicord</strong> o ejecuta la app portátil <strong>Standalone en Rust</strong> (3,4 MB).</li>
+          <li><strong>macOS y Linux:</strong> instaladores nativos en preparación.</li>
+          <li><strong>Rutas de datos en Windows:</strong>
+            <ul>
+              <li>Bundles del addon: <code>%LOCALAPPDATA%\DiscordP2P\bundles\addon-dist</code></li>
+              <li>Manifiestos JSON, logs y binarios auxiliares: <code>%APPDATA%\DiscordP2P</code> y <code>%LOCALAPPDATA%\DiscordP2P</code></li>
+            </ul>
+          </li>
+        </ul>
+        <div class="docs-callout warn">
+          <strong>Tras actualizar el plugin:</strong> cierra Discord por completo (incluyendo el icono de la bandeja del sistema) y vuelve a abrirlo para que Electron recargue el proceso nativo (<code>addon-native.cjs</code>).
+        </div>
+      </section>
+
+      <section class="docs-card" id="doc-faq">
+        <h2>8. Solución de problemas frecuente</h2>
+        <ul>
+          <li><strong>"Este archivo ya no está compartido o Discord se ha cerrado":</strong> ocurre si reiniciaste Discord (los Quick Tunnels son efímeros), revocaste el enlace o alcanzó su límite de tiempo/descargas. Vuelve a compartir el archivo para generar un enlace activo.</li>
+          <li><strong>No se escucha audio tras descargar un <code>.mkv</code> localmente:</strong> algunos <code>.mkv</code> llevan audio AC3/DTS/EAC3 que el reproductor básico de Windows no decodifica sin códecs; ábrelo con <strong>VLC</strong>, <strong>mpv</strong> o reprodúcelo directamente desde el reproductor web de DiscordP2P.</li>
+          <li><strong>WebRTC P2P no conecta en una red concreta:</strong> algunas operadoras usan CGNAT o NAT simétrico. Cambia el selector a <strong>Túnel Cloudflare</strong> (recomendado) para atravesar cualquier firewall sin abrir puertos.</li>
+        </ul>
+      </section>
+
+      <footer class="site-footer">
+        <div class="footer-inner">
+          <span>DiscordP2P — Documentación oficial</span>
+          <div class="footer-links">
+            <a href="index.html">Página de descarga</a>
+            <span>·</span>
+            <a href="https://github.com/MVP-Savyn/DiscordP2P/releases/latest" target="_blank" rel="noopener">Releases</a>
+            <span>·</span>
+            <a href="https://github.com/MVP-Savyn/DiscordP2P" target="_blank" rel="noopener">GitHub</a>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const btns = Array.from(document.querySelectorAll(".circle-btn"));
+      btns.forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.body.dataset.theme = btn.dataset.theme || "cyber";
+          btns.forEach(b => b.classList.toggle("active", b === btn));
+        });
+      });
+      const links = Array.from(document.querySelectorAll(".docs-side-link"));
+      const secs = links.map(l => document.querySelector(l.getAttribute("href"))).filter(Boolean);
+      if ("IntersectionObserver" in window && secs.length) {
+        const io = new IntersectionObserver(entries => {
+          entries.forEach(e => {
+            if (!e.isIntersecting) return;
+            const id = "#" + e.target.id;
+            links.forEach(l => l.classList.toggle("active", l.getAttribute("href") === id));
+          });
+        }, { rootMargin: "-20% 0px -65% 0px" });
+        secs.forEach(s => io.observe(s));
+      }
+    })();
+  </script>
+</body>
+</html>
