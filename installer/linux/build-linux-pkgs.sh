@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds DiscordP2P-Linux.deb (and .rpm if rpmbuild is available)
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="${1:-2.5.0}"
+VERSION="${1:-2.6.0}"
 ADDON_DIST="${2:-$ROOT_DIR/release-out/bundles/addon-dist}"
 OUT_DIR="$ROOT_DIR/release-out/linux"
 WORK_DIR="$(mktemp -d)"

@@ -8,7 +8,7 @@ set -euo pipefail
 # =====================================================================
 
 REPO="MVP-Savyn/DiscordP2P"
-BUNDLE_URL="https://github.com/$REPO/releases/latest/download/DiscordP2P-Addon-Bundle.zip"
+BUNDLE_URL="https://github.com/$REPO/releases/latest/download/DiscordP2P-Addon.zip"
 XDG_DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 XDG_CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 DATA_DIR="$XDG_DATA/DiscordP2P"
