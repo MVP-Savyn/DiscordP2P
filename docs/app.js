@@ -563,4 +563,15 @@
       closeLinuxModal();
     }
   });
+
+  const linuxModalCopyBtn = document.getElementById("linuxModalCopyBtn");
+  linuxModalCopyBtn?.addEventListener("click", async () => {
+    const cmd = linuxModalCopyBtn.getAttribute("data-copy") || "";
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      linuxModalCopyBtn.classList.add("copied");
+      setTimeout(() => linuxModalCopyBtn.classList.remove("copied"), 1500);
+    } catch {}
+  });
 })();
