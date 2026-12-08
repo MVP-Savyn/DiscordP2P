@@ -302,17 +302,24 @@ function Invoke-OfficialVencordFlow {
     }
     Start-Sleep -Milliseconds 500
 
-    # b) Temporarily restore Discord if our own DiscordP2P shim is currently injected
-    $savedTarget = Read-SavedTargetPatcher $AppDir
+    # b) Cleanly restore Discord to vanilla state if _app.asar exists (prevents VencordInstaller "rename app.asar app.asar.tmp" error)
     $installs = Get-DiscordInstalls
     foreach ($inst in $installs) {
-        $appIdx = Join-Path $inst.ResourcesDir "app\index.js"
-        $appAsar = Join-Path $inst.ResourcesDir "app.asar"
-        $idxTarget = Get-RequireTargetFromFile $appIdx
-        $asarTarget = Get-RequireTargetFromFile $appAsar
-        if ((Test-IsOurShimPath $idxTarget) -or (Test-IsOurShimPath $asarTarget)) {
-            $restoreTarget = if ($savedTarget -and ($savedTarget -match "Vencord")) { $savedTarget } else { $null }
-            Restore-DiscordInstall -Inst $inst -SavedTarget $restoreTarget
+        $res = $inst.ResourcesDir
+        $appFolder = Join-Path $res "app"
+        $appIdx = Join-Path $appFolder "index.js"
+        $appAsar = Join-Path $res "app.asar"
+        $origAsar = Join-Path $res "_app.asar"
+        if (Test-Path $origAsar) {
+            if ((Test-Path $appIdx -PathType Leaf) -and ((Get-Item $appIdx).Length -lt 65536)) {
+                Remove-Item -Path $appFolder -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if ((Test-Path $appAsar -PathType Leaf) -and ((Get-Item $appAsar).Length -lt 524288)) {
+                Remove-Item -Path $appAsar -Force -ErrorAction SilentlyContinue
+            }
+            if (-not (Test-Path $appAsar)) {
+                Move-Item -Path $origAsar -Destination $appAsar -Force
+            }
         }
     }
 
