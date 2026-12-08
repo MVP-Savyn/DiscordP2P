@@ -106,7 +106,7 @@ export function ActiveSharesPopover({
 
     if (!coords) return null;
 
-    const visibleShares = state.shares.slice(0, 8);
+    const visibleShares = state.shares.filter(s => s.status !== "revoked").slice(0, 8);
 
     async function toggleTunnel() {
         setTunnelBusy(true);
@@ -198,11 +198,9 @@ export function ActiveSharesPopover({
                 </div>
             )}
 
-            <div className="vc-dp2p-quick-list">
-                {visibleShares.length === 0 ? (
-                    <div className="vc-dp2p-quick-empty">Sin envíos activos</div>
-                ) : (
-                    visibleShares.map(share => {
+            {visibleShares.length > 0 && (
+                <div className="vc-dp2p-quick-list">
+                    {visibleShares.map(share => {
                         const isLocal = share.provider === "cloudflare" || share.provider === "webrtc";
                         const spd = state.speedByShareId[share.id] || 0;
                         const rem = fmtRemaining(share.expiresAt);
@@ -313,9 +311,9 @@ export function ActiveSharesPopover({
                                 </div>
                             </div>
                         );
-                    })
-                )}
-            </div>
+                    })}
+                </div>
+            )}
         </div>,
         document.body
     );
@@ -373,28 +371,36 @@ function ActiveSharesModal({ modalProps }: { modalProps: RenderModalProps; }) {
     }
 
     function openSwitchMenu(e: React.MouseEvent, share: ShareRecord) {
+        e.preventDefault();
+        e.stopPropagation();
         const channelId = getCurrentChannel()?.id;
         const providers: ShareProviderId[] = ["cloudflare", "webrtc", "litterbox", "gofile"];
 
         ContextMenuApi.openContextMenu(e, () => (
-            <Menu.Menu navId="vc-dp2p-switch-provider" onClose={ContextMenuApi.closeContextMenu}>
-                {providers.map(p => (
-                    <Menu.MenuItem
-                        key={p}
-                        id={`vc-dp2p-switch-${p}`}
-                        label={PROVIDER_META[p].label}
-                        action={async () => {
-                            setBusyId(share.id);
-                            try {
-                                await controller.switchShareProvider(share.id, p, channelId);
-                            } catch (err: any) {
-                                showToast({ text: err?.message || "Error cambiando de método", variant: "critical" });
-                            } finally {
-                                setBusyId(null);
-                            }
-                        }}
-                    />
-                ))}
+            <Menu.Menu
+                navId="vc-dp2p-switch-provider"
+                aria-label="Cambiar método de envío"
+                onClose={ContextMenuApi.closeContextMenu}
+            >
+                <Menu.MenuGroup>
+                    {providers.map(p => (
+                        <Menu.MenuItem
+                            key={p}
+                            id={`vc-dp2p-switch-${p}`}
+                            label={PROVIDER_META[p].label}
+                            action={async () => {
+                                setBusyId(share.id);
+                                try {
+                                    await controller.switchShareProvider(share.id, p, channelId);
+                                } catch (err: any) {
+                                    showToast({ text: err?.message || "Error cambiando de método", variant: "critical" });
+                                } finally {
+                                    setBusyId(null);
+                                }
+                            }}
+                        />
+                    ))}
+                </Menu.MenuGroup>
             </Menu.Menu>
         ));
     }
@@ -482,13 +488,9 @@ function ActiveSharesModal({ modalProps }: { modalProps: RenderModalProps; }) {
                     </div>
                 </div>
 
-                {state.shares.length === 0 ? (
-                    <Card variant="info" defaultPadding>
-                        <Paragraph>No tienes archivos compartidos todavía. Arrastra un archivo o carpeta a cualquier chat o usa el botón de DiscordP2P.</Paragraph>
-                    </Card>
-                ) : (
+                {state.shares.filter(s => s.status !== "revoked").length > 0 && (
                     <div style={{ display: "flex", flexDirection: "column", gap: 10, maxHeight: 380, overflowY: "auto" }}>
-                        {state.shares.map(share => {
+                        {state.shares.filter(s => s.status !== "revoked").map(share => {
                             const isLocal = share.provider === "cloudflare" || share.provider === "webrtc";
                             const spd = state.speedByShareId[share.id] || 0;
                             const rem = fmtRemaining(share.expiresAt);

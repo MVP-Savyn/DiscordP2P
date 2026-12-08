@@ -39,7 +39,8 @@ async fn try_forward_to_existing(client: &reqwest::Client, cli_paths: &[String])
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let no_open = args.iter().any(|a| a == "--no-open" || a == "--silent");
+    let is_daemon = args.iter().any(|a| a == "--daemon");
+    let no_open = is_daemon || args.iter().any(|a| a == "--no-open" || a == "--silent");
     let cli_paths: Vec<String> = args
         .iter()
         .filter(|a| !a.starts_with('-') && (Path::new(a.as_str()).is_file() || Path::new(a.as_str()).is_dir()))
@@ -116,6 +117,11 @@ fn main() {
         });
     } else if !no_open {
         win_native::open_url(&format!("http://127.0.0.1:{}/", UI_PORT));
+    }
+
+    if is_daemon {
+        rt.block_on(std::future::pending::<()>());
+        return;
     }
 
     // Run native Win32 System Tray loop on main thread (zero console window!)

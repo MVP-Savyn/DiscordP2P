@@ -8,7 +8,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-pub const APP_VERSION: &str = "2.5.0";
+pub const APP_VERSION: &str = "2.7.0";
 pub const UI_PORT: u16 = 17842;
 pub const RPC_BRIDGE_PORT: u16 = 6489;
 pub const GITHUB_REPO: &str = "MVP-Savyn/DiscordP2P";
@@ -175,6 +175,22 @@ pub struct DiscordIpcStatus {
     pub activity_title: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadProgressRecord {
+    pub task_id: String,
+    pub provider: String,
+    pub filename: String,
+    pub loaded: u64,
+    pub total: u64,
+    pub speed_bps: u64,
+    pub stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 pub struct AppState {
     pub http_client: reqwest::Client,
     pub data_dir: PathBuf,
@@ -182,6 +198,8 @@ pub struct AppState {
     pub config: Mutex<StandaloneConfig>,
     pub shares_by_id: Mutex<HashMap<String, ShareRecord>>,
     pub shares_by_token: Mutex<HashMap<String, String>>,
+    pub uploads: Mutex<HashMap<String, UploadProgressRecord>>,
+    pub upload_cancels: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     pub tunnel: Mutex<TunnelState>,
     pub tunnel_verified_url: Mutex<Option<String>>,
     pub tunnel_child: Mutex<Option<std::process::Child>>,
@@ -220,6 +238,8 @@ impl AppState {
             config: Mutex::new(config),
             shares_by_id: Mutex::new(HashMap::new()),
             shares_by_token: Mutex::new(HashMap::new()),
+            uploads: Mutex::new(HashMap::new()),
+            upload_cancels: Mutex::new(HashMap::new()),
             tunnel: Mutex::new(TunnelState::default()),
             tunnel_verified_url: Mutex::new(None),
             tunnel_child: Mutex::new(None),
@@ -250,6 +270,14 @@ impl AppState {
 
     pub fn config_snapshot(&self) -> StandaloneConfig {
         self.config.lock().unwrap().clone()
+    }
+
+    pub fn set_upload_progress(&self, rec: UploadProgressRecord) {
+        self.uploads.lock().unwrap().insert(rec.task_id.clone(), rec);
+    }
+
+    pub fn get_upload_progress(&self, task_id: &str) -> Option<UploadProgressRecord> {
+        self.uploads.lock().unwrap().get(task_id).cloned()
     }
 
     pub fn update_config(

@@ -3,7 +3,7 @@ import "./styles.css";
 import { ChatBarButton, ChatBarButtonFactory } from "@api/ChatButtons";
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { showNotice } from "@api/Notices";
-import { getCurrentChannel, sendMessage } from "@utils/discord";
+import { copyWithToast, getCurrentChannel, sendMessage } from "@utils/discord";
 import definePlugin, { IconComponent } from "@utils/types";
 import { Channel, Guild } from "@vencord/discord-types";
 import { DraftType } from "@vencord/discord-types/enums";
@@ -42,7 +42,7 @@ import {
 } from "./controller";
 import { PROVIDER_META, settings } from "./settings";
 import { refreshBrowserRpcNow, startBrowserRpcSync, stopBrowserRpcSync } from "./rpcClient";
-import type { LitterboxExpiry, ShareProviderId, ShareRecord, ShareSecurityOptions, WebFolderEntryMeta } from "./types";
+import type { LitterboxExpiry, ShareProviderId, ShareRecord, ShareSecurityOptions, UploadProgress, WebFolderEntryMeta } from "./types";
 
 const PROVIDER_ORDER: ShareProviderId[] = ["cloudflare", "litterbox", "gofile", "webrtc"];
 const TTL_OPTIONS: Array<{ value: number | null; label: string; }> = [
@@ -147,6 +147,8 @@ function TrashIcon() {
 let sendInFlight = false;
 const statusListeners = new Set<(status: string | null) => void>();
 let currentSendStatus: string | null = null;
+const uploadProgressListeners = new Set<(p: UploadProgress | null) => void>();
+let currentUploadProgress: UploadProgress | null = null;
 let draggingFile = false;
 const dragListeners = new Set<() => void>();
 
@@ -209,6 +211,21 @@ function useSendStatus(): string | null {
         return () => { statusListeners.delete(setStatus); };
     }, []);
     return status;
+}
+
+function setUploadProgress(p: UploadProgress | null) {
+    currentUploadProgress = p;
+    for (const fn of uploadProgressListeners) fn(p);
+}
+
+function useUploadProgress(): UploadProgress | null {
+    const [prog, setProg] = useState(currentUploadProgress);
+    useEffect(() => {
+        setProg(currentUploadProgress);
+        uploadProgressListeners.add(setProg);
+        return () => { uploadProgressListeners.delete(setProg); };
+    }, []);
+    return prog;
 }
 
 function computeWebZipTotalBytes(entries: WebFolderEntryMeta[]): number {
@@ -390,15 +407,31 @@ async function sharePendingWithSelectedMethod(channelId: string): Promise<ShareR
     };
 
     setSendStatus(`Preparando (${meta.name})...`);
+    const isCloud = provider === "litterbox" || provider === "gofile";
+    if (isCloud) {
+        const first = extractFileDescriptor(pending[0]);
+        setUploadProgress({
+            taskId: "init",
+            provider,
+            filename: first.filename,
+            loaded: 0,
+            total: first.size,
+            speedBps: 0,
+            stage: "preparing"
+        });
+    }
     try {
         const records = await controller.shareFiles(
             pending,
             provider,
             p => {
+                if (isCloud) {
+                    setUploadProgress(p);
+                }
                 if (p.stage === "preparing") {
                     setSendStatus(`Iniciando ${meta.name}...`);
                 } else if (p.stage === "finalizing") {
-                    setSendStatus("Verificando enlace...");
+                    setSendStatus(isCloud ? `Procesando en ${meta.name}...` : "Verificando enlace...");
                 } else {
                     const pct = p.total > 0 ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0;
                     setSendStatus(`${meta.name}: ${pct}%`);
@@ -413,29 +446,37 @@ async function sharePendingWithSelectedMethod(channelId: string): Promise<ShareR
         return null;
     } finally {
         setSendStatus(null);
+        setUploadProgress(null);
     }
 }
 
-async function sendPendingDirect(channelId: string, includeDraftText: boolean) {
+async function sendPendingDirect(channelId: string, includeDraftText: boolean, explicitText?: string) {
     if (sendInFlight) return;
     const pending = controller.getPendingFiles(channelId);
     if (!pending.length) return;
 
+    const capturedDraft = explicitText !== undefined
+        ? explicitText.trim()
+        : (includeDraftText ? (DraftStore.getDraft(channelId, DraftType.ChannelMessage)?.trim() ?? "") : "");
+
     sendInFlight = true;
     try {
         const records = await sharePendingWithSelectedMethod(channelId);
-        if (!records) return;
+        if (!records || records.length === 0) return;
+
+        await controller.refresh().catch(() => {});
 
         const linksText = records.map(formatShareMessage).join("\n");
-        const draft = includeDraftText
-            ? (DraftStore.getDraft(channelId, DraftType.ChannelMessage)?.trim() ?? "")
-            : "";
-        const content = draft ? `${draft}\n${linksText}` : linksText;
+        const content = capturedDraft ? `${capturedDraft}\n${linksText}` : linksText;
 
-        await sendMessage(channelId, { content });
+        try {
+            await sendMessage(channelId, { content });
+        } catch {
+            await copyWithToast(linksText, "Enlace copiado al portapapeles (no se pudo enviar al canal)");
+        }
         controller.clearPendingFiles(channelId);
 
-        if (draft) {
+        if (capturedDraft && explicitText === undefined) {
             ComponentDispatch?.dispatchToLastSubscribed?.("CLEAR_TEXT");
         }
     } finally {
@@ -467,6 +508,33 @@ function hasFilesTransfer(dt: DataTransfer | null | undefined): boolean {
     return false;
 }
 
+function isPointerOverVoiceCallArea(e: DragEvent): boolean {
+    const targetEl = e.target instanceof Element ? e.target : null;
+    const chatSelector = '[class*="chatContent_"], [class*="channelTextArea_"], [class*="messagesWrapper_"], [class*="channelChatWrapper_"]';
+    if (targetEl?.closest(chatSelector)) return false;
+
+    const callSelector = '[class*="callContainer_"], [class*="channelCallWrapper_"], [class*="voiceCallWrapper_"], [class*="videoGridWrapper_"]';
+    if (targetEl?.closest(callSelector)) return true;
+
+    const x = e.clientX;
+    const y = e.clientY;
+    if (x > 0 || y > 0) {
+        const chats = Array.from(document.querySelectorAll(chatSelector));
+        for (const c of chats) {
+            const r = c.getBoundingClientRect();
+            if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return false;
+        }
+        const calls = Array.from(document.querySelectorAll(callSelector));
+        for (const el of calls) {
+            const r = el.getBoundingClientRect();
+            if (r.width >= 120 && r.height >= 70 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 function getInterceptableDropChannel(e: DragEvent): Channel | null {
     if (!hasFilesTransfer(e.dataTransfer)) return null;
     if (document.querySelector('[class*="standardSidebarView_"]')) return null;
@@ -474,6 +542,9 @@ function getInterceptableDropChannel(e: DragEvent): Channel | null {
     const targetEl = e.target instanceof Element ? e.target : null;
     const modal = targetEl?.closest('[role="dialog"], [class*="modal_"]');
     if (modal && !modal.closest('[class*="uploadArea_"], [class*="uploadDropModal_"]')) {
+        return null;
+    }
+    if (isPointerOverVoiceCallArea(e)) {
         return null;
     }
 
@@ -1073,17 +1144,61 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
     );
 }
 
+function CloudUploadProgressBar({ progress }: { progress: UploadProgress; }) {
+    const providerName = PROVIDER_META[progress.provider]?.name ?? progress.provider;
+    const pct = progress.total > 0 ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : 0;
+    const isFinalizing = progress.stage === "finalizing";
+    const isPreparing = progress.stage === "preparing";
+    const stageText = isPreparing
+        ? `Preparando subida a ${providerName}...`
+        : isFinalizing
+            ? `Procesando en ${providerName}...`
+            : `${pct}% • ${formatBytes(progress.loaded)} / ${formatBytes(progress.total)}${progress.speedBps && progress.speedBps > 0 ? ` • ${formatBytes(progress.speedBps)}/s` : ""}`;
+
+    return (
+        <div className="vc-dp2p-cloud-upload">
+            <div className="vc-dp2p-cloud-upload-head">
+                <div className="vc-dp2p-cloud-upload-info">
+                    <span className="vc-dp2p-cloud-upload-badge">{providerName}</span>
+                    <span className="vc-dp2p-cloud-upload-name" title={progress.filename}>{progress.filename}</span>
+                </div>
+                <div className="vc-dp2p-cloud-upload-right">
+                    <span className="vc-dp2p-cloud-upload-meta">{stageText}</span>
+                    {progress.taskId && progress.taskId !== "init" && (
+                        <button
+                            type="button"
+                            className="vc-dp2p-cloud-cancel"
+                            title="Cancelar subida"
+                            aria-label="Cancelar subida"
+                            onClick={() => void controller.cancelUpload(progress.taskId)}
+                        >
+                            ×
+                        </button>
+                    )}
+                </div>
+            </div>
+            <div className="vc-dp2p-cloud-bar-track">
+                <div
+                    className={`vc-dp2p-cloud-bar-fill${isFinalizing || isPreparing ? " indeterminate" : ""}`}
+                    style={isFinalizing || isPreparing ? undefined : { width: `${pct}%` }}
+                />
+            </div>
+        </div>
+    );
+}
+
 function PendingFilesTray({ channelId, anchorRef }: {
     channelId: string;
     anchorRef: React.RefObject<HTMLSpanElement | null>;
 }) {
     const state = usePluginState();
+    const uploadProgress = useUploadProgress();
     const pending = state.pendingByChannel[channelId] ?? [];
     const [mountNode, setMountNode] = useState<{ el: HTMLElement; textArea: HTMLElement | null; floating: boolean; } | null>(null);
     const hostRef = useRef<HTMLDivElement | null>(null);
 
     useLayoutEffect(() => {
-        if (!pending.length) {
+        if (!pending.length && !uploadProgress) {
             if (hostRef.current?.parentElement) {
                 hostRef.current.parentElement.removeChild(hostRef.current);
             }
@@ -1107,7 +1222,7 @@ function PendingFilesTray({ channelId, anchorRef }: {
             }
             setMountNode({ el: host, textArea: null, floating: true });
         }
-    }, [pending.length, channelId]);
+    }, [pending.length, Boolean(uploadProgress), channelId]);
 
     useEffect(() => {
         return () => {
@@ -1117,27 +1232,34 @@ function PendingFilesTray({ channelId, anchorRef }: {
         };
     }, []);
 
-    if (!pending.length || !mountNode) return null;
+    if ((!pending.length && !uploadProgress) || !mountNode) return null;
 
     return (
         <>
-            <FloatingMethodSelector
-                textAreaEl={mountNode.textArea}
-                pending={pending}
-                cloudflaredInstalled={state.tunnel.cloudflaredInstalled}
-            />
+            {pending.length > 0 && (
+                <FloatingMethodSelector
+                    textAreaEl={mountNode.textArea}
+                    pending={pending}
+                    cloudflaredInstalled={state.tunnel.cloudflaredInstalled}
+                />
+            )}
             {ReactDOM.createPortal(
-                <div className={mountNode.floating ? "vc-dp2p-tray vc-dp2p-tray-floating" : "vc-dp2p-tray"}>
-                    {pending.map((entry, idx) => {
-                        const desc = extractFileDescriptor(entry);
-                        return (
-                            <StagedAttachmentCard
-                                key={`${desc.filename}-${desc.size}-${idx}`}
-                                entry={entry}
-                                onRemove={() => controller.removePendingFile(channelId, idx)}
-                            />
-                        );
-                    })}
+                <div className={mountNode.floating ? "vc-dp2p-tray-wrap vc-dp2p-tray-floating" : "vc-dp2p-tray-wrap"}>
+                    {uploadProgress && <CloudUploadProgressBar progress={uploadProgress} />}
+                    {pending.length > 0 && (
+                        <div className="vc-dp2p-tray">
+                            {pending.map((entry, idx) => {
+                                const desc = extractFileDescriptor(entry);
+                                return (
+                                    <StagedAttachmentCard
+                                        key={`${desc.filename}-${desc.size}-${idx}`}
+                                        entry={entry}
+                                        onRemove={() => controller.removePendingFile(channelId, idx)}
+                                    />
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>,
                 mountNode.el
             )}
@@ -1147,42 +1269,53 @@ function PendingFilesTray({ channelId, anchorRef }: {
 
 function openChatBarMenu(e: React.MouseEvent, channelId: string) {
     const pendingCount = controller.getPendingFiles(channelId).length;
-
-    ContextMenuApi.openContextMenu(e, () => (
-        <Menu.Menu navId="vc-dp2p-chatbar-menu" onClose={ContextMenuApi.closeContextMenu}>
-            <Menu.MenuItem
-                id="vc-dp2p-add-file"
-                label="Añadir archivo(s) a la cola"
-                action={() => void pickAndQueueFiles(channelId)}
-            />
-            <Menu.MenuItem
-                id="vc-dp2p-add-folder"
-                label="Añadir carpeta como .zip"
-                action={() => void pickAndQueueFolder(channelId)}
-            />
-            {pendingCount > 0 && (
-                <>
+    try {
+        ContextMenuApi.openContextMenu(e, () => (
+            <Menu.Menu
+                navId="vc-dp2p-chatbar-menu"
+                aria-label="Opciones de DiscordP2P"
+                onClose={ContextMenuApi.closeContextMenu}
+            >
+                <Menu.MenuGroup>
                     <Menu.MenuItem
-                        id="vc-dp2p-send-now"
-                        label={`Enviar ahora (${pendingCount})`}
-                        action={() => void sendPendingDirect(channelId, true)}
+                        id="vc-dp2p-add-file"
+                        label="Añadir archivo(s) a la cola"
+                        action={() => void pickAndQueueFiles(channelId)}
                     />
                     <Menu.MenuItem
-                        id="vc-dp2p-clear-queue"
-                        label="Vaciar cola"
-                        color="danger"
-                        action={() => controller.clearPendingFiles(channelId)}
+                        id="vc-dp2p-add-folder"
+                        label="Añadir carpeta como .zip"
+                        action={() => void pickAndQueueFolder(channelId)}
                     />
-                </>
-            )}
-            <Menu.MenuSeparator />
-            <Menu.MenuItem
-                id="vc-dp2p-manage"
-                label="Abrir panel completo"
-                action={openActiveSharesModal}
-            />
-        </Menu.Menu>
-    ));
+                </Menu.MenuGroup>
+                {pendingCount > 0 ? (
+                    <Menu.MenuGroup>
+                        <Menu.MenuItem
+                            id="vc-dp2p-send-now"
+                            label={`Enviar ahora (${pendingCount})`}
+                            action={() => void sendPendingDirect(channelId, true)}
+                        />
+                        <Menu.MenuItem
+                            id="vc-dp2p-clear-queue"
+                            label="Vaciar cola"
+                            color="danger"
+                            action={() => controller.clearPendingFiles(channelId)}
+                        />
+                    </Menu.MenuGroup>
+                ) : null}
+                <Menu.MenuSeparator />
+                <Menu.MenuGroup>
+                    <Menu.MenuItem
+                        id="vc-dp2p-manage"
+                        label="Abrir panel completo"
+                        action={openActiveSharesModal}
+                    />
+                </Menu.MenuGroup>
+            </Menu.Menu>
+        ));
+    } catch {
+        openActiveSharesModal();
+    }
 }
 
 function FileDropIndicator({ anchorRef }: { anchorRef: React.RefObject<HTMLSpanElement | null>; }) {
@@ -1280,6 +1413,8 @@ const ChatBarDropdownButton: ChatBarButtonFactory = ({ channel, isAnyChat }) => 
                     onClick={() => setPopoverOpen(v => !v)}
                     onContextMenu={e => {
                         e.preventDefault();
+                        e.stopPropagation();
+                        setPopoverOpen(false);
                         openChatBarMenu(e, channel.id);
                     }}
                 >
@@ -1409,6 +1544,14 @@ export default definePlugin({
         if (!pending.length) return;
 
         if (sendInFlight) {
+            return { cancel: true };
+        }
+
+        const provider: ShareProviderId = settings.store.defaultMethod || "cloudflare";
+        if (provider === "litterbox" || provider === "gofile") {
+            const draftText = messageObj.content?.trim() ?? "";
+            ComponentDispatch?.dispatchToLastSubscribed?.("CLEAR_TEXT");
+            void sendPendingDirect(channelId, false, draftText);
             return { cancel: true };
         }
 

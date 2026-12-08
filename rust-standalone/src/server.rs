@@ -18,7 +18,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::hosts::{
     check_latest_release, download_and_launch_updater, lookup_tmdb_for_filename, upload_to_gofile,
-    upload_to_litterbox,
+    upload_to_gofile_with_progress, upload_to_litterbox, upload_to_litterbox_with_progress,
 };
 use crate::media::{
     can_copy_audio_for_mp4, can_copy_video_for_mp4, extract_subtitle_vtt, fetch_opensubtitle_vtt,
@@ -2248,6 +2248,147 @@ async fn ui_pick_folder_and_share(
     }
 }
 
+async fn ui_upload(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let task_id = body
+        .get("taskId")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| generate_token(12));
+    let provider = body
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("litterbox");
+    let expiry = body
+        .get("expiry")
+        .and_then(|v| v.as_str())
+        .unwrap_or("24h");
+    let src_path_str = body
+        .get("folderPath")
+        .or_else(|| body.get("filePath"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if src_path_str.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Falta filePath o folderPath" })),
+        )
+            .into_response();
+    }
+    let src_path = Path::new(src_path_str);
+    if !src_path.exists() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "El archivo o carpeta ya no existe en disco." })),
+        )
+            .into_response();
+    }
+    let filename = body
+        .get("filename")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            src_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("archivo")
+                .to_string()
+        });
+    let size = tokio::fs::metadata(src_path).await.map(|m| m.len()).unwrap_or(0);
+
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    state
+        .upload_cancels
+        .lock()
+        .unwrap()
+        .insert(task_id.clone(), cancel_tx);
+
+    let upload_fut = async {
+        if provider == "litterbox" {
+            let (url, exp_at) = upload_to_litterbox_with_progress(
+                &state,
+                src_path,
+                &filename,
+                size,
+                expiry,
+                Some(&task_id),
+            )
+            .await?;
+            Ok::<(String, Option<u64>), String>((url, Some(exp_at)))
+        } else {
+            let url = upload_to_gofile_with_progress(
+                &state,
+                src_path,
+                &filename,
+                size,
+                Some(&task_id),
+            )
+            .await?;
+            Ok((url, None))
+        }
+    };
+
+    let result = tokio::select! {
+        res = upload_fut => res,
+        _ = cancel_rx => Err("Subida cancelada por el usuario.".to_string()),
+    };
+
+    state.upload_cancels.lock().unwrap().remove(&task_id);
+
+    match result {
+        Ok((url, expires_at)) => Json(serde_json::json!({
+            "ok": true,
+            "url": url,
+            "expiresAt": expires_at
+        }))
+        .into_response(),
+        Err(e) => {
+            state.set_upload_progress(crate::state::UploadProgressRecord {
+                task_id: task_id.clone(),
+                provider: provider.to_string(),
+                filename,
+                loaded: 0,
+                total: size,
+                speed_bps: 0,
+                stage: "error".to_string(),
+                url: None,
+                error: Some(e.clone()),
+            });
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn ui_upload_progress(
+    State(state): State<Arc<AppState>>,
+    AxumPath(task_id): AxumPath<String>,
+) -> Response {
+    match state.get_upload_progress(&task_id) {
+        Some(rec) => Json(rec).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "not found" }))).into_response(),
+    }
+}
+
+async fn ui_upload_cancel(
+    State(state): State<Arc<AppState>>,
+    AxumPath(task_id): AxumPath<String>,
+) -> impl IntoResponse {
+    let tx = state.upload_cancels.lock().unwrap().remove(&task_id);
+    if let Some(sender) = tx {
+        let _ = sender.send(());
+        Json(serde_json::json!({ "ok": true }))
+    } else {
+        Json(serde_json::json!({ "ok": false }))
+    }
+}
+
 async fn ui_run_update(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let existing = state.latest_update.lock().unwrap().clone();
     let info = match existing {
@@ -2274,6 +2415,9 @@ pub async fn start_dashboard_server(state: Arc<AppState>) -> Result<(), String> 
         .route("/api/share-paths", post(ui_share_paths))
         .route("/api/pick-and-share", post(ui_pick_and_share))
         .route("/api/pick-folder-and-share", post(ui_pick_folder_and_share))
+        .route("/api/upload", post(ui_upload))
+        .route("/api/upload/{task_id}", get(ui_upload_progress))
+        .route("/api/upload/{task_id}/cancel", post(ui_upload_cancel))
         .route("/api/update/run", post(ui_run_update))
         .with_state(state);
 

@@ -130,9 +130,11 @@ export function SettingsPanel() {
                     </Button>
                 )}
 
-                <Button size="small" variant="secondary" onClick={openActiveSharesModal}>
-                    Abrir gestor de envíos ({state.shares.length})
-                </Button>
+                {state.shares.filter(s => s.status === "active" || s.status === "paused").length > 0 && (
+                    <Button size="small" variant="secondary" onClick={openActiveSharesModal}>
+                        Envíos activos ({state.shares.filter(s => s.status === "active" || s.status === "paused").length})
+                    </Button>
+                )}
 
                 {availableUpdate ? (
                     <Button size="small" variant="primary" onClick={handleRunUpdater} disabled={checkingUpdate}>

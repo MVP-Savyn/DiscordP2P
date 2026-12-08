@@ -22,6 +22,7 @@ interface MultipartUploadInput {
     folderPath?: string;
     webFolderEntries?: WebFolderEntryMeta[];
     bridgeShareId?: string;
+    signal?: AbortSignal;
     onProgress: (p: UploadProgress) => void;
 }
 
@@ -56,6 +57,9 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
         const plan = await scanDirectoryForZip(opts.folderPath);
         resolvedSize = plan.totalZipBytes;
         folderEntries = plan.entries;
+    } else if (opts.filePath) {
+        const stat = await fs.promises.stat(opts.filePath);
+        resolvedSize = stat.size;
     } else if (opts.webFolderEntries && opts.webFolderEntries.length > 0 && opts.bridgeShareId) {
         folderEntries = opts.webFolderEntries.map(e => ({
             relPath: e.relPath,
@@ -96,10 +100,12 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
             port: u.port || 443,
             path: u.pathname + u.search,
             method: "POST",
+            timeout: 180_000,
             headers: {
                 "Content-Type": `multipart/form-data; boundary=${boundary}`,
                 "Content-Length": contentLength,
-                "User-Agent": "DiscordP2P-Vencord/1.0"
+                "User-Agent": "DiscordP2P/2.7.0",
+                Accept: "*/*"
             }
         }, res => {
             const chunks: Buffer[] = [];
@@ -115,7 +121,27 @@ async function streamMultipartUpload(opts: MultipartUploadInput): Promise<string
             });
         });
 
-        req.on("error", reject);
+        const onAbort = () => {
+            req.destroy(new Error("Subida cancelada por el usuario."));
+        };
+        if (opts.signal) {
+            if (opts.signal.aborted) {
+                onAbort();
+                return;
+            }
+            opts.signal.addEventListener("abort", onAbort, { once: true });
+        }
+
+        req.on("timeout", () => {
+            req.destroy(new Error("Tiempo de espera agotado esperando respuesta del servidor."));
+        });
+        req.on("error", err => {
+            if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
+            reject(err);
+        });
+        req.on("close", () => {
+            if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
+        });
 
         const writeBuffer = async (buf: Buffer) => {
             if (!req.write(buf)) {
@@ -233,6 +259,7 @@ export async function uploadToLitterbox(
         webFolderEntries?: WebFolderEntryMeta[];
         bridgeShareId?: string;
         expiry: LitterboxExpiry;
+        signal?: AbortSignal;
     },
     onProgress: (p: UploadProgress) => void
 ): Promise<{ url: string; expiresAt: number; }> {
@@ -265,12 +292,15 @@ export async function uploadToLitterbox(
         folderPath: input.folderPath,
         webFolderEntries: input.webFolderEntries,
         bridgeShareId: input.bridgeShareId,
+        signal: input.signal,
         onProgress
     });
 
-    const cleanUrl = resp.trim();
+    const rawTrimmed = resp.trim();
+    const urlMatch = rawTrimmed.match(/https?:\/\/[^\s"'<>]+/i);
+    const cleanUrl = urlMatch ? urlMatch[0].replace(/^http:\/\//i, "https://") : "";
     if (!cleanUrl.startsWith("https://")) {
-        throw new Error(`Respuesta inesperada de Litterbox: ${cleanUrl.slice(0, 180)}`);
+        throw new Error(`Respuesta inesperada de Litterbox: ${rawTrimmed.slice(0, 180) || "(vacía)"}`);
     }
 
     const hours = parseInt(input.expiry, 10) || 24;
@@ -299,6 +329,7 @@ export async function uploadToGofile(
         folderPath?: string;
         webFolderEntries?: WebFolderEntryMeta[];
         bridgeShareId?: string;
+        signal?: AbortSignal;
     },
     onProgress: (p: UploadProgress) => void
 ): Promise<{ url: string; }> {
@@ -329,6 +360,7 @@ export async function uploadToGofile(
         folderPath: input.folderPath,
         webFolderEntries: input.webFolderEntries,
         bridgeShareId: input.bridgeShareId,
+        signal: input.signal,
         onProgress
     });
 

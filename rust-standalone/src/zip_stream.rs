@@ -16,6 +16,7 @@ pub struct ZipSourceEntry {
 
 #[derive(Debug, Clone)]
 pub struct DirectoryZipPlan {
+    #[allow(dead_code)]
     pub folder_path: String,
     pub zip_filename: String,
     pub total_raw_bytes: u64,

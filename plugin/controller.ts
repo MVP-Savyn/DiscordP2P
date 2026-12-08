@@ -195,6 +195,14 @@ class DiscordP2PController {
         }, 2500);
     }
 
+    async cancelUpload(taskId: string): Promise<boolean> {
+        try {
+            return await Native.cancelUpload(taskId);
+        } catch {
+            return false;
+        }
+    }
+
     async refresh() {
         const [shares, tunnel] = await Promise.all([
             Native.listShares(),
@@ -605,15 +613,38 @@ class DiscordP2PController {
 
         const taskId = randomToken(12);
         let poller: number | null = null;
+        let lastSampleLoaded = 0;
+        let lastSampleAt = Date.now();
+        let smoothedSpeed = 0;
         if (onProgress) {
+            onProgress({
+                taskId,
+                provider,
+                filename: info.filename,
+                loaded: 0,
+                total: info.size,
+                speedBps: 0,
+                stage: "preparing"
+            });
             poller = window.setInterval(async () => {
                 try {
                     const prog = await Native.getUploadProgress(taskId);
-                    if (prog) onProgress(prog);
+                    if (prog) {
+                        const now = Date.now();
+                        if (typeof prog.speedBps === "number" && prog.speedBps > 0) {
+                            smoothedSpeed = prog.speedBps;
+                        } else if (now > lastSampleAt && prog.loaded >= lastSampleLoaded) {
+                            const inst = ((prog.loaded - lastSampleLoaded) / (now - lastSampleAt)) * 1000;
+                            smoothedSpeed = smoothedSpeed > 0 ? Math.round(smoothedSpeed * 0.6 + inst * 0.4) : Math.round(inst);
+                            lastSampleLoaded = prog.loaded;
+                            lastSampleAt = now;
+                        }
+                        onProgress({ ...prog, speedBps: smoothedSpeed });
+                    }
                 } catch {
                     // ignore
                 }
-            }, 250);
+            }, 220);
         }
 
         try {

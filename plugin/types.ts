@@ -65,6 +65,7 @@ export interface UploadProgress {
     filename: string;
     loaded: number;
     total: number;
+    speedBps?: number;
     stage: "preparing" | "uploading" | "finalizing" | "done" | "error";
     url?: string;
     error?: string;

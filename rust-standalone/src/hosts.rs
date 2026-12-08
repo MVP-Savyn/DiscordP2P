@@ -1,18 +1,71 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use futures_util::stream;
+use futures_util::{stream, StreamExt};
 use regex::Regex;
 use reqwest::multipart::{Form, Part};
 use tokio_util::io::ReaderStream;
 
 use crate::state::{
-    encode_uri_component, now_ms, AppState, TmdbMediaInfo, UpdateCheckResult, APP_VERSION,
-    GITHUB_REPO, TMDB_API_KEY,
+    encode_uri_component, now_ms, AppState, TmdbMediaInfo, UpdateCheckResult, UploadProgressRecord,
+    APP_VERSION, GITHUB_REPO, TMDB_API_KEY,
 };
 
 const LITTERBOX_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn wrap_progress_stream<S, B, E>(
+    inner: S,
+    state: Arc<AppState>,
+    task_id: Option<String>,
+    provider: &'static str,
+    filename: String,
+    total: u64,
+) -> reqwest::Body
+where
+    S: futures_util::Stream<Item = Result<B, E>> + Send + 'static,
+    B: Into<axum::body::Bytes> + AsRef<[u8]> + Send + 'static,
+    E: Into<Box<dyn std::error::Error + Send + Sync>> + Send + 'static,
+{
+    let Some(tid) = task_id else {
+        let mapped = inner.map(|res| res.map(|b| b.into()));
+        return reqwest::Body::wrap_stream(mapped);
+    };
+    let loaded = Arc::new(AtomicU64::new(0));
+    let started = Instant::now();
+    let last_emit_ms = Arc::new(AtomicU64::new(0));
+    let mapped = inner.map(move |res| {
+        if let Ok(ref chunk) = res {
+            let cur = loaded.fetch_add(chunk.as_ref().len() as u64, Ordering::Relaxed)
+                + chunk.as_ref().len() as u64;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let prev = last_emit_ms.load(Ordering::Relaxed);
+            if elapsed_ms.saturating_sub(prev) >= 120 || cur >= total {
+                last_emit_ms.store(elapsed_ms, Ordering::Relaxed);
+                let speed_bps = if elapsed_ms > 50 {
+                    cur.saturating_mul(1000) / elapsed_ms
+                } else {
+                    0
+                };
+                let stage = if cur >= total { "finalizing" } else { "uploading" };
+                state.set_upload_progress(UploadProgressRecord {
+                    task_id: tid.clone(),
+                    provider: provider.to_string(),
+                    filename: filename.clone(),
+                    loaded: cur.min(total),
+                    total,
+                    speed_bps,
+                    stage: stage.to_string(),
+                    url: None,
+                    error: None,
+                });
+            }
+        }
+        res.map(|b| b.into())
+    });
+    reqwest::Body::wrap_stream(mapped)
+}
 
 pub async fn upload_to_litterbox(
     state: &Arc<AppState>,
@@ -21,7 +74,32 @@ pub async fn upload_to_litterbox(
     size: u64,
     expiry: &str,
 ) -> Result<(String, u64), String> {
+    upload_to_litterbox_with_progress(state, source_path, filename, size, expiry, None).await
+}
+
+pub async fn upload_to_litterbox_with_progress(
+    state: &Arc<AppState>,
+    source_path: &Path,
+    filename: &str,
+    size: u64,
+    expiry: &str,
+    task_id: Option<&str>,
+) -> Result<(String, u64), String> {
     let is_dir = source_path.is_dir();
+    if let Some(tid) = task_id {
+        state.set_upload_progress(UploadProgressRecord {
+            task_id: tid.to_string(),
+            provider: "litterbox".to_string(),
+            filename: filename.to_string(),
+            loaded: 0,
+            total: size,
+            speed_bps: 0,
+            stage: "preparing".to_string(),
+            url: None,
+            error: None,
+        });
+    }
+
     let (body, resolved_size) = if is_dir {
         let plan = crate::zip_stream::scan_directory_for_zip(source_path)?;
         let zsize = plan.total_zip_bytes;
@@ -30,15 +108,35 @@ pub async fn upload_to_litterbox(
         }
         let rx = crate::zip_stream::create_zip_channel_stream(plan);
         let strm = stream::unfold(rx, |mut r| async move { r.recv().await.map(|item| (item, r)) });
-        (reqwest::Body::wrap_stream(strm), zsize)
+        let wrapped = wrap_progress_stream(
+            strm,
+            Arc::clone(state),
+            task_id.map(String::from),
+            "litterbox",
+            filename.to_string(),
+            zsize,
+        );
+        (wrapped, zsize)
     } else {
-        if size > LITTERBOX_MAX_BYTES {
+        let actual_size = tokio::fs::metadata(source_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(size);
+        if actual_size > LITTERBOX_MAX_BYTES {
             return Err("Litterbox admite un máximo de 1 GB por archivo. Usa Túnel Cloudflare o Gofile.".to_string());
         }
         let file = tokio::fs::File::open(source_path)
             .await
             .map_err(|e| format!("No se pudo leer el archivo: {}", e))?;
-        (reqwest::Body::wrap_stream(ReaderStream::with_capacity(file, 512 * 1024)), size)
+        let wrapped = wrap_progress_stream(
+            ReaderStream::with_capacity(file, 512 * 1024),
+            Arc::clone(state),
+            task_id.map(String::from),
+            "litterbox",
+            filename.to_string(),
+            actual_size,
+        );
+        (wrapped, actual_size)
     };
     let part = Part::stream_with_length(body, resolved_size).file_name(filename.to_string());
     let form = Form::new()
@@ -50,6 +148,7 @@ pub async fn upload_to_litterbox(
         .http_client
         .post("https://litterbox.catbox.moe/resources/internals/api.php")
         .multipart(form)
+        .timeout(Duration::from_secs(600))
         .send()
         .await
         .map_err(|e| format!("Error subiendo a Litterbox: {}", e))?;
@@ -59,12 +158,29 @@ pub async fn upload_to_litterbox(
     if !status.is_success() {
         return Err(format!("Litterbox HTTP {}: {}", status.as_u16(), text.chars().take(180).collect::<String>()));
     }
-    let clean_url = text.trim().to_string();
+    let clean_url = text
+        .split_whitespace()
+        .find(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .map(|s| s.replacen("http://", "https://", 1))
+        .unwrap_or_default();
     if !clean_url.starts_with("https://") {
-        return Err(format!("Respuesta inesperada de Litterbox: {}", clean_url));
+        return Err(format!("Respuesta inesperada de Litterbox: {}", text.trim()));
     }
     let hours: u64 = expiry.trim_end_matches('h').parse().unwrap_or(24);
     let expires_at = now_ms() + hours * 3600 * 1000;
+    if let Some(tid) = task_id {
+        state.set_upload_progress(UploadProgressRecord {
+            task_id: tid.to_string(),
+            provider: "litterbox".to_string(),
+            filename: filename.to_string(),
+            loaded: resolved_size,
+            total: resolved_size,
+            speed_bps: 0,
+            stage: "done".to_string(),
+            url: Some(clean_url.clone()),
+            error: None,
+        });
+    }
     Ok((clean_url, expires_at))
 }
 
@@ -74,6 +190,29 @@ pub async fn upload_to_gofile(
     filename: &str,
     size: u64,
 ) -> Result<String, String> {
+    upload_to_gofile_with_progress(state, source_path, filename, size, None).await
+}
+
+pub async fn upload_to_gofile_with_progress(
+    state: &Arc<AppState>,
+    source_path: &Path,
+    filename: &str,
+    size: u64,
+    task_id: Option<&str>,
+) -> Result<String, String> {
+    if let Some(tid) = task_id {
+        state.set_upload_progress(UploadProgressRecord {
+            task_id: tid.to_string(),
+            provider: "gofile".to_string(),
+            filename: filename.to_string(),
+            loaded: 0,
+            total: size,
+            speed_bps: 0,
+            stage: "preparing".to_string(),
+            url: None,
+            error: None,
+        });
+    }
     let srv_json: serde_json::Value = state
         .http_client
         .get("https://api.gofile.io/servers")
@@ -97,12 +236,32 @@ pub async fn upload_to_gofile(
         let zsize = plan.total_zip_bytes;
         let rx = crate::zip_stream::create_zip_channel_stream(plan);
         let strm = stream::unfold(rx, |mut r| async move { r.recv().await.map(|item| (item, r)) });
-        (reqwest::Body::wrap_stream(strm), zsize)
+        let wrapped = wrap_progress_stream(
+            strm,
+            Arc::clone(state),
+            task_id.map(String::from),
+            "gofile",
+            filename.to_string(),
+            zsize,
+        );
+        (wrapped, zsize)
     } else {
+        let actual_size = tokio::fs::metadata(source_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(size);
         let file = tokio::fs::File::open(source_path)
             .await
             .map_err(|e| format!("No se pudo leer el archivo: {}", e))?;
-        (reqwest::Body::wrap_stream(ReaderStream::with_capacity(file, 512 * 1024)), size)
+        let wrapped = wrap_progress_stream(
+            ReaderStream::with_capacity(file, 512 * 1024),
+            Arc::clone(state),
+            task_id.map(String::from),
+            "gofile",
+            filename.to_string(),
+            actual_size,
+        );
+        (wrapped, actual_size)
     };
     let part = Part::stream_with_length(body, resolved_size).file_name(filename.to_string());
     let form = Form::new().part("file", part);
@@ -111,6 +270,7 @@ pub async fn upload_to_gofile(
         .http_client
         .post(endpoint)
         .multipart(form)
+        .timeout(Duration::from_secs(1800))
         .send()
         .await
         .map_err(|e| format!("Error subiendo a Gofile: {}", e))?;
@@ -128,6 +288,19 @@ pub async fn upload_to_gofile(
         .pointer("/data/downloadPage")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Gofile no devolvió enlace de descarga.".to_string())?;
+    if let Some(tid) = task_id {
+        state.set_upload_progress(UploadProgressRecord {
+            task_id: tid.to_string(),
+            provider: "gofile".to_string(),
+            filename: filename.to_string(),
+            loaded: resolved_size,
+            total: resolved_size,
+            speed_bps: 0,
+            stage: "done".to_string(),
+            url: Some(download_page.to_string()),
+            error: None,
+        });
+    }
     Ok(download_page.to_string())
 }
 

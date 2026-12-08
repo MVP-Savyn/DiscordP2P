@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { uploadToGofile, uploadToLitterbox } from "./nativeHosts";
+import { cancelRustUpload, uploadViaRustCore } from "./nativeRustBridge";
 import { closeRpcBridgeServer, ensureRpcBridgeServer, getActiveRpcState as getNativeRpcState } from "./nativeRpcBridge";
 import {
     ensureHttpServer,
@@ -46,9 +47,22 @@ app.once("before-quit", () => {
 });
 
 const uploadProgressMap = new Map<string, UploadProgress>();
+const uploadAbortMap = new Map<string, AbortController>();
 
 function setProgress(p: UploadProgress) {
     uploadProgressMap.set(p.taskId, p);
+}
+
+export async function cancelUpload(_: IpcMainInvokeEvent, taskId: string): Promise<boolean> {
+    const ac = uploadAbortMap.get(taskId);
+    let cancelled = false;
+    if (ac) {
+        ac.abort();
+        uploadAbortMap.delete(taskId);
+        cancelled = true;
+    }
+    const rustCancelled = await cancelRustUpload(taskId);
+    return cancelled || rustCancelled;
 }
 
 export async function initNative(_: IpcMainInvokeEvent, hidePreviewNames: boolean, tmdbApiKey?: string) {
@@ -271,39 +285,61 @@ export async function uploadToProvider(
 
         let url = "";
         let expiresAt: number | undefined;
+        const ac = new AbortController();
+        uploadAbortMap.set(input.taskId, ac);
 
-        if (input.provider === "litterbox") {
-            const res = await uploadToLitterbox(
+        try {
+            const rustRes = await uploadViaRustCore(
                 {
                     taskId: input.taskId,
+                    provider: input.provider,
                     filename: input.filename,
-                    size: input.size,
-                    mimeType: input.mimeType,
                     filePath: input.filePath,
                     folderPath: input.folderPath,
-                    webFolderEntries: input.webFolderEntries,
-                    bridgeShareId: input.bridgeShareId,
                     expiry: input.litterboxExpiry ?? "24h"
                 },
                 setProgress
             );
-            url = res.url;
-            expiresAt = res.expiresAt;
-        } else {
-            const res = await uploadToGofile(
-                {
-                    taskId: input.taskId,
-                    filename: input.filename,
-                    size: input.size,
-                    mimeType: input.mimeType,
-                    filePath: input.filePath,
-                    folderPath: input.folderPath,
-                    webFolderEntries: input.webFolderEntries,
-                    bridgeShareId: input.bridgeShareId
-                },
-                setProgress
-            );
-            url = res.url;
+            if (rustRes) {
+                url = rustRes.url;
+                expiresAt = rustRes.expiresAt;
+            } else if (input.provider === "litterbox") {
+                const res = await uploadToLitterbox(
+                    {
+                        taskId: input.taskId,
+                        filename: input.filename,
+                        size: input.size,
+                        mimeType: input.mimeType,
+                        filePath: input.filePath,
+                        folderPath: input.folderPath,
+                        webFolderEntries: input.webFolderEntries,
+                        bridgeShareId: input.bridgeShareId,
+                        expiry: input.litterboxExpiry ?? "24h",
+                        signal: ac.signal
+                    },
+                    setProgress
+                );
+                url = res.url;
+                expiresAt = res.expiresAt;
+            } else {
+                const res = await uploadToGofile(
+                    {
+                        taskId: input.taskId,
+                        filename: input.filename,
+                        size: input.size,
+                        mimeType: input.mimeType,
+                        filePath: input.filePath,
+                        folderPath: input.folderPath,
+                        webFolderEntries: input.webFolderEntries,
+                        bridgeShareId: input.bridgeShareId,
+                        signal: ac.signal
+                    },
+                    setProgress
+                );
+                url = res.url;
+            }
+        } finally {
+            uploadAbortMap.delete(input.taskId);
         }
 
         if (input.bridgeShareId && getShareById(input.bridgeShareId)) {
