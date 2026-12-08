@@ -294,7 +294,15 @@ function Test-VencordInstallOrRepair([PSCustomObject]$BeforeSnap, [PSCustomObjec
 }
 
 function Invoke-OfficialVencordFlow {
-    # a) Temporarily restore Discord if our own DiscordP2P shim is currently injected
+    # a) Stop Discord processes cleanly so VencordInstaller never hits locked files
+    foreach ($flavor in $DiscordFlavors) {
+        try {
+            Get-Process -Name $flavor -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        } catch {}
+    }
+    Start-Sleep -Milliseconds 500
+
+    # b) Temporarily restore Discord if our own DiscordP2P shim is currently injected
     $savedTarget = Read-SavedTargetPatcher $AppDir
     $installs = Get-DiscordInstalls
     foreach ($inst in $installs) {
@@ -339,8 +347,8 @@ function Invoke-OfficialVencordFlow {
             Start-Sleep -Milliseconds 400
             $nowSnap = Get-VencordSnapshot $installs
             if (Test-VencordInstallOrRepair -BeforeSnap $beforeSnap -NowSnap $nowSnap) {
-                # Give VencordInstaller a brief moment to finish writing files, then confirm
-                Start-Sleep -Milliseconds 900
+                # Give VencordInstaller enough time to finish all file writes and UI updates
+                Start-Sleep -Milliseconds 2000
                 $confirmSnap = Get-VencordSnapshot $installs
                 if (Test-VencordInstallOrRepair -BeforeSnap $beforeSnap -NowSnap $confirmSnap) {
                     $detectedInstallOrRepair = $true
