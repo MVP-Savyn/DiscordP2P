@@ -1128,7 +1128,7 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
 
                 <button
                     type="button"
-                    className="vc-dp2p-method-pill"
+                    className={`vc-dp2p-method-pill ${sendStatus ? "vc-dp2p-method-pill-loading" : ""}`}
                     disabled={Boolean(sendStatus)}
                     title={`${activeMeta.name} — ${activeMeta.limitText}`}
                     onClick={() => {
@@ -1136,8 +1136,9 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled }: {
                         setMenuOpen(prev => !prev);
                     }}
                 >
+                    {sendStatus ? <span className="vc-dp2p-method-spinner" aria-hidden="true" /> : null}
                     <span>{sendStatus || activeMeta.label}</span>
-                    <span className="vc-dp2p-method-caret">{menuOpen ? "▲" : "▼"}</span>
+                    {!sendStatus ? <span className="vc-dp2p-method-caret">{menuOpen ? "▲" : "▼"}</span> : null}
                 </button>
             </div>
         </div>,

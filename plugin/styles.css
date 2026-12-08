@@ -468,6 +468,31 @@
     cursor: wait;
 }
 
+.vc-dp2p-method-pill.vc-dp2p-method-pill-loading,
+.vc-dp2p-method-pill.vc-dp2p-method-pill-loading:disabled {
+    opacity: 1;
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(245, 158, 11, 0.85);
+    color: #fcd34d;
+    box-shadow: 0 4px 16px rgba(245, 158, 11, 0.22);
+}
+
+.vc-dp2p-method-spinner {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid rgba(252, 211, 77, 0.28);
+    border-top-color: #fbbf24;
+    animation: vc-dp2p-spin 0.75s linear infinite;
+    flex-shrink: 0;
+}
+
+@keyframes vc-dp2p-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 .vc-dp2p-method-caret {
     color: var(--text-muted, #949ba4);
     font-size: 10px;

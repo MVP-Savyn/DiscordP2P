@@ -300,9 +300,28 @@ namespace DiscordP2PHelper
                 return 3;
             }
 
+            string outerChainLoader = chainLoaderJs;
+            try
+            {
+                string ccLoader = Path.Combine(localAppData, "CinemaCord", "addon-dist", "chain-loader.js");
+                string ccCfgPath = Path.Combine(localAppData, "CinemaCord", "addon-target.json");
+                if (File.Exists(ccLoader) && File.Exists(ccCfgPath))
+                {
+                    string ccCfg = File.ReadAllText(ccCfgPath, Encoding.UTF8);
+                    if (ccCfg.IndexOf("DiscordP2P", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        ccCfg.IndexOf("chain-loader.js", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        existingTarget.IndexOf("CinemaCord", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        outerChainLoader = ccLoader;
+                        Log("Preservando cadena externa de CinemaCord -> DiscordP2P.");
+                    }
+                }
+            }
+            catch { }
+
             foreach (var inst in installs)
             {
-                PatchOneInstall(inst, chainLoaderJs, isTest, forceCanonical);
+                PatchOneInstall(inst, outerChainLoader, isTest, forceCanonical);
             }
 
             // IMPORTANT: Do NOT disable autoUpdate in Mode 3! Let user's Vencord/Equicord keep updating normally!
