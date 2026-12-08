@@ -399,7 +399,24 @@ function Invoke-OfficialVencordFlow {
     $helper = Join-Path $AppDir "DiscordP2P-VencordHelper.exe"
     $bundles = Join-Path $AppDir "bundles"
     & $helper --inject-mode existing $bundles
-    exit $LASTEXITCODE
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0) {
+        Restore-OuterAddonChains -HelperPath $helper
+    }
+    exit $rc
+}
+
+function Restore-OuterAddonChains([string]$HelperPath) {
+    $ccLoader = Join-Path $env:LOCALAPPDATA "CinemaCord\addon-dist\chain-loader.js"
+    $ccCfgPath = Join-Path $env:LOCALAPPDATA "CinemaCord\addon-target.json"
+    if ((Test-Path $ccLoader -PathType Leaf) -and (Test-Path $ccCfgPath -PathType Leaf)) {
+        try {
+            $ccCfg = Get-Content -Path $ccCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($ccCfg.targetPatcher -and ($ccCfg.targetPatcher -like "*DiscordP2P*chain-loader.js")) {
+                & $HelperPath --wrap-outer-chain $ccLoader
+            }
+        } catch {}
+    }
 }
 
 # --- Main entry point ---
@@ -424,7 +441,11 @@ if ($cleanMode -eq "vencord") {
     $helper = Join-Path $AppDir "DiscordP2P-VencordHelper.exe"
     $bundles = Join-Path $AppDir "bundles"
     & $helper --inject-mode $cleanMode $bundles
-    exit $LASTEXITCODE
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0 -and $cleanMode -eq "existing") {
+        Restore-OuterAddonChains -HelperPath $helper
+    }
+    exit $rc
 } else {
     exit 0
 }

@@ -10,6 +10,7 @@ import { DraftType } from "@vencord/discord-types/enums";
 import {
     ComponentDispatch,
     ContextMenuApi,
+    createRoot,
     DraftStore,
     FluxDispatcher,
     GuildStore,
@@ -1187,9 +1188,34 @@ function CloudUploadProgressBar({ progress }: { progress: UploadProgress; }) {
     );
 }
 
+function findActiveTextArea(anchorRef?: React.RefObject<HTMLSpanElement | null>): HTMLElement | null {
+    return (anchorRef?.current?.closest('[class*="channelTextArea"]')
+        || document.querySelector('main [class*="channelTextArea"]')
+        || document.querySelector('[class*="channelTextArea"]')) as HTMLElement | null;
+}
+
+function findActiveChatContainer(anchorRef?: React.RefObject<HTMLSpanElement | null>): HTMLElement | null {
+    return (anchorRef?.current?.closest('[class*="chatContent_"]')
+        || anchorRef?.current?.closest('[class*="chat_"]')
+        || document.querySelector('main [class*="chatContent_"]')
+        || document.querySelector('[class*="chatContent_"]')
+        || document.querySelector('[class*="chat_"]')) as HTMLElement | null;
+}
+
+function canSendInChannel(channel: Channel | null | undefined): boolean {
+    if (!channel) return false;
+    if (!channel.guild_id) return true;
+    try {
+        if (!PermissionStore?.can || PermissionsBits?.SEND_MESSAGES == null) return true;
+        return Boolean(PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel));
+    } catch {
+        return true;
+    }
+}
+
 function PendingFilesTray({ channelId, anchorRef }: {
     channelId: string;
-    anchorRef: React.RefObject<HTMLSpanElement | null>;
+    anchorRef?: React.RefObject<HTMLSpanElement | null>;
 }) {
     const state = usePluginState();
     const uploadProgress = useUploadProgress();
@@ -1210,7 +1236,7 @@ function PendingFilesTray({ channelId, anchorRef }: {
         host.className = "vc-dp2p-tray-host";
         hostRef.current = host;
 
-        const textArea = anchorRef.current?.closest('[class*="channelTextArea"]') as HTMLElement | null;
+        const textArea = findActiveTextArea(anchorRef);
         if (textArea) {
             if (host.parentElement !== textArea || textArea.firstChild !== host) {
                 textArea.insertBefore(host, textArea.firstChild);
@@ -1318,7 +1344,7 @@ function openChatBarMenu(e: React.MouseEvent, channelId: string) {
     }
 }
 
-function FileDropIndicator({ anchorRef }: { anchorRef: React.RefObject<HTMLSpanElement | null>; }) {
+function FileDropIndicator({ anchorRef }: { anchorRef?: React.RefObject<HTMLSpanElement | null>; }) {
     const dragging = useDraggingFile();
     const [rect, setRect] = useState<{ left: number; top: number; width: number; height: number; emblemBottom: number; } | null>(null);
 
@@ -1329,10 +1355,18 @@ function FileDropIndicator({ anchorRef }: { anchorRef: React.RefObject<HTMLSpanE
         }
 
         const update = () => {
-            const chatEl = (anchorRef.current?.closest('[class*="chatContent_"]')
-                || anchorRef.current?.closest('[class*="chat_"]')) as HTMLElement | null;
-            const textAreaEl = anchorRef.current?.closest('[class*="channelTextArea_"]') as HTMLElement | null;
-            if (!chatEl) return;
+            const chatEl = findActiveChatContainer(anchorRef);
+            const textAreaEl = findActiveTextArea(anchorRef);
+            if (!chatEl) {
+                setRect({
+                    left: 16,
+                    top: 16,
+                    width: Math.max(120, window.innerWidth - 32),
+                    height: Math.max(120, window.innerHeight - 32),
+                    emblemBottom: 88
+                });
+                return;
+            }
             const cr = chatEl.getBoundingClientRect();
             const inset = 10;
             const frameBottom = cr.bottom - inset;
@@ -1376,13 +1410,84 @@ function FileDropIndicator({ anchorRef }: { anchorRef: React.RefObject<HTMLSpanE
     );
 }
 
+function GlobalOverlaysRoot() {
+    const state = usePluginState();
+    const uploadProgress = useUploadProgress();
+    const [channelId, setChannelId] = useState<string>(() => getCurrentChannel()?.id || "");
+
+    useEffect(() => {
+        const syncChannel = () => {
+            const nextId = getCurrentChannel()?.id || "";
+            setChannelId(prev => (prev === nextId ? prev : nextId));
+        };
+        syncChannel();
+        const timer = window.setInterval(syncChannel, 400);
+        try {
+            FluxDispatcher?.subscribe?.("CHANNEL_SELECT", syncChannel);
+        } catch {
+            // ignore dispatcher subscribe errors
+        }
+        return () => {
+            clearInterval(timer);
+            try {
+                FluxDispatcher?.unsubscribe?.("CHANNEL_SELECT", syncChannel);
+            } catch {
+                // ignore dispatcher unsubscribe errors
+            }
+        };
+    }, []);
+
+    const activeChannelId = channelId
+        || uploadProgress?.channelId
+        || Object.keys(state.pendingByChannel).find(k => (state.pendingByChannel[k]?.length ?? 0) > 0)
+        || "";
+
+    return (
+        <>
+            <FileDropIndicator />
+            {activeChannelId ? <PendingFilesTray channelId={activeChannelId} /> : null}
+        </>
+    );
+}
+
+let overlayRootEl: HTMLDivElement | null = null;
+let overlayReactRoot: ReturnType<typeof createRoot> | null = null;
+
+function mountGlobalOverlays() {
+    if (overlayRootEl) return;
+    try {
+        const el = document.createElement("div");
+        el.id = "vc-dp2p-global-overlays";
+        el.style.display = "contents";
+        document.body.appendChild(el);
+        overlayRootEl = el;
+        overlayReactRoot = createRoot(el);
+        overlayReactRoot.render(<GlobalOverlaysRoot />);
+    } catch (err) {
+        console.error("[DiscordP2P] Error montando overlays globales:", err);
+    }
+}
+
+function unmountGlobalOverlays() {
+    try {
+        overlayReactRoot?.unmount();
+    } catch {
+        // ignore unmount errors
+    }
+    overlayReactRoot = null;
+    if (overlayRootEl?.parentElement) {
+        overlayRootEl.parentElement.removeChild(overlayRootEl);
+    }
+    overlayRootEl = null;
+}
+
 const ChatBarDropdownButton: ChatBarButtonFactory = ({ channel, isAnyChat }) => {
     const state = usePluginState();
     const anchorRef = useRef<HTMLSpanElement | null>(null);
     const [popoverOpen, setPopoverOpen] = useState(false);
 
     if (!isAnyChat) return null;
-    if (channel.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return null;
+    if (!canSendInChannel(channel)) return null;
 
     const pendingCount = state.pendingByChannel[channel.id]?.length ?? 0;
     const activeCount = state.shares.filter(s => s.status === "active").length;
@@ -1390,8 +1495,6 @@ const ChatBarDropdownButton: ChatBarButtonFactory = ({ channel, isAnyChat }) => 
     return (
         <>
             <span ref={anchorRef} className="vc-dp2p-chatbar-anchor" />
-            <FileDropIndicator anchorRef={anchorRef} />
-            <PendingFilesTray channelId={channel.id} anchorRef={anchorRef} />
             {popoverOpen && (
                 <ActiveSharesPopover
                     anchorEl={anchorRef.current}
@@ -1491,6 +1594,7 @@ export default definePlugin({
     settingsAboutComponent: SettingsPanel,
 
     start() {
+        mountGlobalOverlays();
         void controller.init().catch(err => {
             showToast({ text: `DiscordP2P: ${err?.message || err}`, variant: "critical" });
         });
@@ -1513,6 +1617,7 @@ export default definePlugin({
     },
 
     stop() {
+        unmountGlobalOverlays();
         if (updateCheckTimer !== null) {
             clearTimeout(updateCheckTimer);
             clearInterval(updateCheckTimer);

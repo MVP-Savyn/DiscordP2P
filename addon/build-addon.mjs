@@ -53,7 +53,12 @@ function __lazy(getter) {
             const target = getter();
             if (target == null) return undefined;
             const val = target[prop];
-            return typeof val === "function" ? val.bind(target) : val;
+            if (typeof val === "function") {
+                if (typeof prop === "string" && /^[A-Z]/.test(prop)) return val;
+                if (val.$$typeof || val.prototype?.isReactComponent) return val;
+                return val.bind(target);
+            }
+            return val;
         },
         set(_, prop, val) {
             const target = getter();
@@ -105,6 +110,7 @@ export const PermissionsBits = __lazy(() => window.Vencord.Webpack.Common.Permis
 export const PermissionStore = __lazy(() => window.Vencord.Webpack.Common.PermissionStore);
 export const React = __lazy(() => window.Vencord.Webpack.Common.React);
 export const ReactDOM = __lazy(() => window.Vencord.Webpack.Common.ReactDOM);
+export const createRoot = __fn(() => window.Vencord.Webpack.Common.createRoot);
 export const UploadAttachmentStore = __lazy(() => window.Vencord.Webpack.Common.UploadAttachmentStore);
 export const UploadHandler = __lazy(() => window.Vencord.Webpack.Common.UploadHandler);
 export const UserStore = __lazy(() => window.Vencord.Webpack.Common.UserStore);
@@ -215,6 +221,11 @@ import pluginDef from "../plugin/index.tsx";
 
         const enabled = Boolean(VC.Plugins.isPluginEnabled?.(p.name) ?? Settings?.plugins?.[p.name]?.enabled);
         if (enabled) {
+            if (Array.isArray(p.patches) && typeof VC.Plugins.addPatch === "function") {
+                for (const patch of p.patches) {
+                    VC.Plugins.addPatch(patch, p.name);
+                }
+            }
             const neededApis = ["MessageEventsAPI", "ChatInputButtonAPI", "MessageAccessoriesAPI"];
             for (const apiName of neededApis) {
                 const apiPlugin = Plugins[apiName];
@@ -229,6 +240,17 @@ import pluginDef from "../plugin/index.tsx";
                         VC.Plugins.addPatch(patch, apiName);
                     }
                 }
+            }
+            if (VC.Webpack?.onceReady && typeof VC.Plugins.startPlugin === "function") {
+                Promise.resolve(VC.Webpack.onceReady).then(() => {
+                    try {
+                        if (!p.started && (VC.Plugins.isPluginEnabled?.(p.name) ?? true)) {
+                            VC.Plugins.startPlugin(p);
+                        }
+                    } catch (e) {
+                        console.error("[DiscordP2P Add-on] Error iniciando plugin:", e);
+                    }
+                });
             }
         }
 

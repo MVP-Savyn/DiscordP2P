@@ -30,6 +30,7 @@ namespace DiscordP2PHelper
                 else if (a == "--restart-discord" && i + 1 < args.Length) { action = "restart-dir"; arg1 = args[++i]; }
                 else if (a == "--restart-discord-auto" && i + 1 < args.Length) { action = "restart-auto"; arg1 = args[++i]; }
                 else if (a == "--uninject") { action = "uninject"; }
+                else if (a == "--wrap-outer-chain" && i + 1 < args.Length) { action = "wrap-outer-chain"; arg1 = args[++i]; }
                 else if (a == "--kill-standalone") { action = "kill-standalone"; }
                 else if (a == "--test-localappdata" && i + 1 < args.Length) { testLocalAppData = args[++i]; }
                 else if (a == "--test-appdata" && i + 1 < args.Length) { testAppData = args[++i]; }
@@ -68,6 +69,23 @@ namespace DiscordP2PHelper
                 if (action == "uninject")
                 {
                     return RunUninject(localAppData, isTest);
+                }
+                if (action == "wrap-outer-chain")
+                {
+                    if (string.IsNullOrWhiteSpace(arg1) || !File.Exists(arg1)) return 1;
+                    foreach (var inst in FindDiscordInstalls(localAppData))
+                    {
+                        string appAsar = Path.Combine(inst.ResourcesDir, "app.asar");
+                        if (File.Exists(appAsar) && !IsRealDiscordAsar(appAsar))
+                        {
+                            string curTarget = ExtractRequireTargetFromShim(appAsar);
+                            if (IsOurChainLoaderOrBundle(curTarget))
+                            {
+                                PatchOneInstall(inst, arg1, isTest, forceCanonical: false);
+                            }
+                        }
+                    }
+                    return 0;
                 }
 
                 Log("Uso: DiscordP2P-VencordHelper.exe --inject-mode <vencord|equicord|minimal|existing> <bundlesRoot> | --restart-discord-auto <bundlesRoot> | --uninject | --kill-standalone");
