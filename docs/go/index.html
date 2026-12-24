@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DiscordP2P // Enlace compartido</title>
+  <link rel="icon" type="image/png" href="../favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0b0d14;
+      --surface: rgba(18, 21, 32, 0.78);
+      --border: rgba(255, 255, 255, 0.11);
+      --text: #f2f4f8;
+      --muted: #9aa3b8;
+      --accent: #5865f2;
+      --accent-soft: rgba(88, 101, 242, 0.18);
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      background:
+        radial-gradient(circle at 18% 15%, rgba(88, 101, 242, 0.22), transparent 44%),
+        radial-gradient(circle at 82% 85%, rgba(34, 197, 94, 0.12), transparent 42%),
+        var(--bg);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 600px;
+      background: var(--surface);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: 0.02em;
+      color: var(--text);
+      text-decoration: none;
+      margin-bottom: 20px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px rgba(88, 101, 242, 0.75);
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      margin-bottom: 14px;
+      background: var(--accent-soft);
+      color: #c7d2fe;
+      border: 1px solid rgba(88, 101, 242, 0.35);
+    }
+    .status-pill.offline {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.38);
+    }
+    .status-pill.revoked {
+      background: rgba(239, 68, 68, 0.14);
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.38);
+    }
+    .spinner {
+      width: 13px;
+      height: 13px;
+      border: 2px solid rgba(255, 255, 255, 0.22);
+      border-top-color: #a5b4fc;
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h1 {
+      font-size: 24px;
+      line-height: 1.25;
+      font-weight: 800;
+      margin-bottom: 10px;
+    }
+    .desc {
+      color: var(--muted);
+      font-size: 14.5px;
+      line-height: 1.6;
+      margin-bottom: 18px;
+    }
+    .file-chip {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 13px;
+      color: #e2e8f0;
+      margin-bottom: 18px;
+      word-break: break-all;
+    }
+    .file-chip.visible { display: flex; }
+    .reasons {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 22px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .reasons li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 13.5px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+    .reasons li::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--amber);
+      margin-top: 7px;
+      flex-shrink: 0;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.24); }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: rgba(165, 180, 252, 0.45);
+      color: #ffffff;
+    }
+    .btn-primary:hover { background: #4752c4; }
+    .info-panel {
+      display: none;
+      margin-top: 20px;
+      padding-top: 20px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .info-panel.open { display: block; }
+    .info-panel h2 {
+      font-size: 15px;
+      font-weight: 800;
+      margin-bottom: 12px;
+      color: #ffffff;
+    }
+    .sys-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    @media (max-width: 540px) {
+      .sys-grid { grid-template-columns: 1fr; }
+    }
+    .sys-item {
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .sys-item h3 {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 4px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .sys-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      flex-shrink: 0;
+    }
+    .sys-item p {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <a class="brand" href="../index.html">
+      <span class="brand-dot"></span>
+      <span>DiscordP2P</span>
+    </a>
+
+    <div id="stateLoading">
+      <div class="status-pill"><span class="spinner"></span><span>Comprobando conexión con el emisor</span></div>
+      <h1>Conectando con el archivo...</h1>
+      <p class="desc">Estamos verificando si el túnel del emisor está activo para redirigirte automáticamente.</p>
+      <div id="loadingFileChip" class="file-chip"></div>
+    </div>
+
+    <div id="stateError" class="hidden">
+      <div id="errPill" class="status-pill offline">Emisor desconectado</div>
+      <h1 id="errTitle">Este archivo ya no está disponible</h1>
+      <p id="errDesc" class="desc">
+        El enlace directo de DiscordP2P no responde en este momento porque el equipo del emisor dejó de servirlo.
+      </p>
+      <div id="errorFileChip" class="file-chip"></div>
+
+      <ul id="errReasons" class="reasons">
+        <li>El emisor ha apagado su ordenador o ha perdido conexión a internet.</li>
+        <li>Ha cerrado Discord o detenido el túnel de Cloudflare / sesión P2P.</li>
+        <li>Ha cancelado o revocado manualmente el archivo desde su gestor de transmisiones.</li>
+      </ul>
+
+      <div class="actions">
+        <button type="button" id="retryBtn" class="btn btn-primary">Reintentar conexión</button>
+        <button type="button" id="toggleInfoBtn" class="btn">Cómo funciona DiscordP2P</button>
+        <a class="btn" href="../index.html">Web oficial</a>
+      </div>
+
+      <section id="infoPanel" class="info-panel">
+        <h2>Sistemas de transmisión de archivos de DiscordP2P</h2>
+        <div class="sys-grid">
+          <div class="sys-item">
+            <h3><span class="sys-dot"></span>Túnel Cloudflare</h3>
+            <p>Envía y reproduce archivos sin límite de tamaño directamente desde el PC del emisor ocultando su IP. Requiere que el PC y el túnel sigan activos.</p>
+          </div>
+          <div class="sys-item">
+            <h3><span class="sys-dot"></span>WebRTC P2P Directo</h3>
+            <p>Transferencia punto a punto sin servidor intermedio para velocidad máxima. Necesita que el emisor mantenga Discord abierto durante la descarga.</p>
+          </div>
+          <div class="sys-item">
+            <h3><span class="sys-dot"></span>Gofile</h3>
+            <p>Subida anónima a la nube gratuita sin límite estricto. El enlace sigue funcionando aunque el emisor apague el ordenador.</p>
+          </div>
+          <div class="sys-item">
+            <h3><span class="sys-dot"></span>Litterbox</h3>
+            <p>Alojamiento temporal en la nube (hasta 1 GB, caducidad de 1h a 72h). Ideal para compartir archivos cuando el PC no quedará encendido.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const rawHash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+      const rawSearch = location.search.startsWith("?") ? location.search.slice(1) : "";
+      const params = new URLSearchParams(rawHash || rawSearch);
+      const targetUrl = params.get("u") || "";
+      const filename = params.get("n") || "";
+      const provider = (params.get("p") || "cloudflare").toLowerCase();
+      const forcedReason = params.get("reason") || "";
+
+      const stateLoading = document.getElementById("stateLoading");
+      const stateError = document.getElementById("stateError");
+      const loadingFileChip = document.getElementById("loadingFileChip");
+      const errorFileChip = document.getElementById("errorFileChip");
+      const errPill = document.getElementById("errPill");
+      const errTitle = document.getElementById("errTitle");
+      const errDesc = document.getElementById("errDesc");
+      const retryBtn = document.getElementById("retryBtn");
+      const toggleInfoBtn = document.getElementById("toggleInfoBtn");
+      const infoPanel = document.getElementById("infoPanel");
+
+      if (filename) {
+        loadingFileChip.textContent = filename;
+        loadingFileChip.classList.add("visible");
+        errorFileChip.textContent = filename;
+        errorFileChip.classList.add("visible");
+      }
+
+      toggleInfoBtn.addEventListener("click", function () {
+        const open = infoPanel.classList.toggle("open");
+        toggleInfoBtn.textContent = open ? "Ocultar información" : "Cómo funciona DiscordP2P";
+      });
+
+      function showError(kind) {
+        stateLoading.classList.add("hidden");
+        stateError.classList.remove("hidden");
+        if (kind === "revoked") {
+          errPill.className = "status-pill revoked";
+          errPill.textContent = "Enlace revocado o caducado";
+          errTitle.textContent = "El emisor dejó de compartir este archivo";
+          errDesc.textContent = "El túnel sigue activo, pero este archivo concreto fue cancelado, revocado o alcanzó su límite de caducidad.";
+        } else if (kind === "webrtc") {
+          errPill.className = "status-pill offline";
+          errPill.textContent = "Sesión P2P desconectada";
+          errTitle.textContent = "El emisor WebRTC no está conectado";
+          errDesc.textContent = "Este archivo se compartió por conexión directa P2P. El emisor ha cerrado Discord, apagado el ordenador o cancelado la compartición.";
+        } else if (kind === "invalid") {
+          errPill.className = "status-pill revoked";
+          errPill.textContent = "Enlace no válido";
+          errTitle.textContent = "No se encontró un destino válido";
+          errDesc.textContent = "Este enlace de DiscordP2P está incompleto o ya no apunta a ningún archivo activo.";
+          retryBtn.classList.add("hidden");
+        } else {
+          errPill.className = "status-pill offline";
+          errPill.textContent = "Túnel desconectado";
+          errTitle.textContent = "El emisor ha cerrado el túnel o apagado su PC";
+          errDesc.textContent = "No hemos podido conectar con el túnel de DiscordP2P. En lugar de mostrarte el error 1033 de Cloudflare, te avisamos de que el archivo ya no está en línea.";
+        }
+      }
+
+      async function probeAndRedirect() {
+        if (forcedReason === "offline") {
+          showError(provider === "webrtc" ? "webrtc" : "offline");
+          return;
+        }
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+          showError("invalid");
+          return;
+        }
+
+        stateError.classList.add("hidden");
+        stateLoading.classList.remove("hidden");
+
+        let parsed;
+        try {
+          parsed = new URL(targetUrl);
+        } catch {
+          showError("invalid");
+          return;
+        }
+
+        const tokenMatch = /^\/(?:watch|dl)\/([A-Za-z0-9_-]{12,64})/.exec(parsed.pathname);
+        const probeUrl = tokenMatch
+          ? parsed.origin + "/stats/" + tokenMatch[1]
+          : parsed.origin + "/health";
+
+        const controller = new AbortController();
+        const timer = setTimeout(function () { controller.abort(); }, 8500);
+
+        try {
+          const resp = await fetch(probeUrl, {
+            method: "GET",
+            mode: "cors",
+            cache: "no-store",
+            signal: controller.signal
+          });
+          clearTimeout(timer);
+
+          if (resp.ok) {
+            window.location.replace(targetUrl);
+            return;
+          }
+          if (resp.status === 404 || resp.status === 410) {
+            showError("revoked");
+            return;
+          }
+          showError(provider === "webrtc" ? "webrtc" : "offline");
+        } catch {
+          clearTimeout(timer);
+          showError(provider === "webrtc" ? "webrtc" : "offline");
+        }
+      }
+
+      retryBtn.addEventListener("click", function () {
+        void probeAndRedirect();
+      });
+
+      void probeAndRedirect();
+    })();
+  </script>
+</body>
+</html>
