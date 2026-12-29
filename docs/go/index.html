@@ -410,7 +410,7 @@
 
       const ICONS = {
         cloudOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 2 20 20"/><path d="M5.78 5.78A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.31-.19"/><path d="M12.6 5A7 7 0 0 1 17.5 10a4.5 4.5 0 0 1 4.1 6.36"/></svg>',
-        peerOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="m9 9 6 6"/><path d="m15 9-6 6"/></svg>',
+        peerOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="12" r="2.5"/><path d="M9.5 12h1"/><path d="M13.5 12h1"/><path d="M12 5v3"/><path d="M12 16v3"/><path d="M4 4l16 16"/></svg>',
         revoked: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
         linkOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7"/><path d="M15 7h2a5 5 0 0 1 4 8"/><path d="m2 2 20 20"/></svg>',
         power: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>',
@@ -503,6 +503,12 @@
         const probeUrl = tokenMatch
           ? parsed.origin + "/stats/" + tokenMatch[1]
           : parsed.origin + "/health";
+
+        // Avoid browser Mixed Content block when this HTTPS page redirects to an HTTP UPnP WebRTC link.
+        if (parsed.protocol === "http:" && location.protocol === "https:") {
+          window.location.replace(targetUrl);
+          return;
+        }
 
         const controller = new AbortController();
         const timer = setTimeout(function () { controller.abort(); }, 8500);
