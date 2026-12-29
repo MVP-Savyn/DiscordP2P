@@ -407,7 +407,7 @@
       const displayName = fileName || decodeURIComponent(new URL(videoUrl).pathname.split("/").filter(Boolean).pop() || "video");
       document.title = displayName + " — DiscordP2P";
       fileTitleEl.textContent = displayName;
-      providerPillEl.textContent = provider === "pomf2" ? "Pomf2" : (provider === "litterbox" ? "Litterbox" : "Directo");
+      providerPillEl.textContent = provider === "pomf2" ? "Pomf2" : (provider === "vikingfile" ? "VikingFile" : (provider === "litterbox" ? "Litterbox" : "Directo"));
       if (sizeBytes > 0) {
         sizePillEl.textContent = formatSize(sizeBytes);
         sizePillEl.style.display = "";
