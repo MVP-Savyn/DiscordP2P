@@ -201,6 +201,78 @@
     }
     .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
     .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+    .ram-note {
+      width: 100%;
+      margin-top: 10px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: #fcd34d;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.34);
+      display: none;
+    }
+    .ram-note.show { display: block; }
+    .btn-play {
+      background: #22c55e;
+      color: #052e16;
+    }
+    .btn-play:hover:not(:disabled) { background: #16a34a; }
+    .player-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: #05060a;
+      display: none;
+      flex-direction: column;
+    }
+    .player-overlay.show { display: flex; }
+    .player-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      background: rgba(12, 14, 22, 0.9);
+      border-bottom: 1px solid var(--border);
+    }
+    .player-title {
+      font-size: 14px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .player-stage {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+      min-height: 0;
+    }
+    .player-stage video {
+      width: 100%;
+      height: 100%;
+      max-height: 100%;
+      background: #000;
+    }
+    .player-err {
+      position: absolute;
+      inset: 0;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 24px;
+      text-align: center;
+      background: rgba(6, 8, 12, 0.92);
+    }
+    .player-err.show { display: flex; }
+    .player-err p { max-width: 420px; color: var(--muted); font-size: 13px; line-height: 1.5; }
   </style>
 </head>
 <body>
@@ -249,6 +321,10 @@
     </div>
 
     <div class="actions">
+      <button type="button" id="playBtn" class="btn btn-play" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+        <span>Reproducir</span>
+      </button>
       <button type="button" id="btn" class="btn" disabled>Conectando...</button>
       <a class="btn btn-ghost" href="../index.html" title="Inicio" aria-label="Inicio">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -257,7 +333,25 @@
         </svg>
       </a>
     </div>
+    <div class="ram-note" id="ramNote"></div>
   </main>
+
+  <div class="player-overlay" id="playerOverlay">
+    <div class="player-bar">
+      <span class="player-title" id="playerTitle">Reproductor WebRTC</span>
+      <div style="display:flex;gap:8px;flex-shrink:0;">
+        <button type="button" id="playerCloseBtn" class="btn btn-ghost" style="height:34px;padding:0 12px;">Cerrar</button>
+      </div>
+    </div>
+    <div class="player-stage">
+      <video id="streamVideo" controls playsinline preload="metadata"></video>
+      <div class="player-err" id="playerErr">
+        <strong>Tu navegador no puede decodificar este archivo</strong>
+        <p>Algunos vídeos .mkv con audio AC3/DTS o códec HEVC no son compatibles con el navegador. Usa Descargar para abrirlo en VLC o MPV.</p>
+        <button type="button" id="playerErrCloseBtn" class="btn" style="height:34px;padding:0 14px;">Volver</button>
+      </div>
+    </div>
+  </div>
 
   <script>
   (function () {
@@ -278,6 +372,20 @@
     const elPct = document.getElementById("pct");
     const elSpeed = document.getElementById("speed");
     const btn = document.getElementById("btn");
+    const playBtn = document.getElementById("playBtn");
+    const ramNote = document.getElementById("ramNote");
+    const playerOverlay = document.getElementById("playerOverlay");
+    const playerTitle = document.getElementById("playerTitle");
+    const streamVideo = document.getElementById("streamVideo");
+    const playerCloseBtn = document.getElementById("playerCloseBtn");
+    const playerErr = document.getElementById("playerErr");
+    const playerErrCloseBtn = document.getElementById("playerErrCloseBtn");
+    const VIDEO_RE = /\.(mp4|webm|mov|m4v|mkv|ogv|avi|ts|m2ts)$/i;
+    const hasDiskWrite = "showSaveFilePicker" in window;
+    const canStreamSw = "serviceWorker" in navigator;
+    let activeSwReg = null;
+    let activeRangeReqId = null;
+    let activeSwPort = null;
 
     const ICON_PEER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="12" r="2.5"/><path d="M8 12h8"/><path d="M12 6v2"/><path d="M12 16v2"/></svg>';
     const ICON_PEER_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="12" r="2.5"/><path d="M9.5 12h1"/><path d="M13.5 12h1"/><path d="M12 5v3"/><path d="M12 16v3"/><path d="M4 4l16 16"/></svg>';
@@ -493,6 +601,34 @@
             elStatus.textContent = "Emisor conectado · Listo";
             btn.disabled = false;
             btn.innerHTML = ICON_DL + "<span>Descargar</span>";
+            if (VIDEO_RE.test(msg.filename) && canStreamSw) {
+              playBtn.style.display = "inline-flex";
+            }
+            if (!hasDiskWrite && msg.size > 250 * 1024 * 1024) {
+              ramNote.textContent = "Tu navegador no permite escribir directo a disco (descargar usará RAM). Usa Chrome/Edge/Brave o pulsa Reproducir (bajo uso de RAM).";
+              ramNote.classList.add("show");
+            }
+          } else if (msg.type === "RANGE_START") {
+            if (msg.reqId === activeRangeReqId && activeSwPort) {
+              activeSwPort.postMessage({
+                type: "RANGE_META",
+                reqId: msg.reqId,
+                start: msg.start,
+                end: msg.end,
+                total: msg.total,
+                mimeType: fileMeta.mimeType || "video/mp4"
+              });
+            }
+          } else if (msg.type === "RANGE_END") {
+            if (msg.reqId === activeRangeReqId && activeSwPort) {
+              activeSwPort.postMessage({ type: "RANGE_END", reqId: msg.reqId });
+              activeRangeReqId = null;
+            }
+          } else if (msg.type === "RANGE_ERROR") {
+            if (msg.reqId === activeRangeReqId && activeSwPort) {
+              activeSwPort.postMessage({ type: "RANGE_ERROR", reqId: msg.reqId, message: msg.message });
+              activeRangeReqId = null;
+            }
           } else if (msg.type === "EOF") {
             writeQueue = writeQueue.then(async () => {
               if (writable) {
@@ -518,6 +654,10 @@
         }
 
         const buf = ev.data;
+        if (activeRangeReqId && activeSwPort) {
+          activeSwPort.postMessage({ type: "RANGE_CHUNK", reqId: activeRangeReqId, chunk: buf }, [buf]);
+          return;
+        }
         received += buf.byteLength;
         const total = fileMeta.size || 1;
         const pct = Math.min(100, (received / total) * 100);
@@ -542,15 +682,16 @@
       btn.disabled = true;
       btn.textContent = "Descargando...";
       elStatus.className = "status";
-      elStatus.textContent = "Transfiriendo P2P...";
+      elStatus.textContent = hasDiskWrite ? "Preparando archivo en disco..." : "Transfiriendo en memoria...";
       received = 0;
       chunks = [];
       startedAt = Date.now();
 
-      if ("showSaveFilePicker" in window) {
+      if (hasDiskWrite) {
         try {
           const handle = await window.showSaveFilePicker({ suggestedName: fileMeta.filename });
           writable = await handle.createWritable();
+          elStatus.textContent = "Guardando directo en disco (sin llenar RAM)...";
         } catch (e) {
           if (e && e.name === "AbortError") {
             btn.disabled = false;
@@ -559,11 +700,82 @@
             return;
           }
           writable = null;
+          elStatus.textContent = "Transfiriendo en memoria (RAM)...";
         }
       }
 
       dc.send(JSON.stringify({ type: "START", offset: 0 }));
     };
+
+    if (canStreamSw) {
+      navigator.serviceWorker.addEventListener("message", ev => {
+        const d = ev.data;
+        if (!d || !dc || dc.readyState !== "open") return;
+        if (d.type === "SW_RANGE_REQ") {
+          activeSwPort = navigator.serviceWorker.controller || (activeSwReg && activeSwReg.active);
+          if (activeRangeReqId && activeRangeReqId !== d.reqId) {
+            dc.send(JSON.stringify({ type: "ABORT_RANGE", reqId: activeRangeReqId }));
+          }
+          activeRangeReqId = d.reqId;
+          dc.send(JSON.stringify({ type: "READ_RANGE", reqId: d.reqId, start: d.start, end: d.end }));
+        } else if (d.type === "SW_ABORT_RANGE") {
+          if (activeRangeReqId === d.reqId) {
+            dc.send(JSON.stringify({ type: "ABORT_RANGE", reqId: d.reqId }));
+            activeRangeReqId = null;
+          }
+        }
+      });
+    }
+
+    async function ensureSwReady() {
+      if (!canStreamSw) throw new Error("Service Worker no disponible");
+      activeSwReg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+      if (!navigator.serviceWorker.controller) {
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 4000);
+          navigator.serviceWorker.addEventListener("controllerchange", () => {
+            clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+      }
+      activeSwPort = navigator.serviceWorker.controller || activeSwReg.active;
+    }
+
+    playBtn.onclick = async () => {
+      if (!connected || !dc || dc.readyState !== "open") return;
+      playBtn.disabled = true;
+      try {
+        await ensureSwReady();
+        playerErr.classList.remove("show");
+        playerTitle.textContent = fileMeta.filename;
+        streamVideo.src = "./__stream/" + encodeURIComponent(token) + "/" + encodeURIComponent(fileMeta.filename);
+        playerOverlay.classList.add("show");
+        streamVideo.play().catch(() => {});
+      } catch {
+        elStatus.className = "status err";
+        elStatus.textContent = "No se pudo iniciar el reproductor en este navegador.";
+      } finally {
+        playBtn.disabled = false;
+      }
+    };
+
+    const closePlayer = () => {
+      if (activeRangeReqId && dc && dc.readyState === "open") {
+        dc.send(JSON.stringify({ type: "ABORT_RANGE", reqId: activeRangeReqId }));
+      }
+      activeRangeReqId = null;
+      streamVideo.pause();
+      streamVideo.removeAttribute("src");
+      streamVideo.load();
+      playerOverlay.classList.remove("show");
+      playerErr.classList.remove("show");
+    };
+    playerCloseBtn.onclick = closePlayer;
+    playerErrCloseBtn.onclick = closePlayer;
+    streamVideo.addEventListener("error", () => {
+      if (playerOverlay.classList.contains("show")) playerErr.classList.add("show");
+    });
 
     startNegotiation();
   })();
