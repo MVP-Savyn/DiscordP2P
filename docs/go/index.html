@@ -3,231 +3,273 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DiscordP2P // Enlace compartido</title>
+  <title>DiscordP2P</title>
   <link rel="icon" type="image/png" href="../favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0b0d14;
-      --surface: rgba(18, 21, 32, 0.78);
-      --border: rgba(255, 255, 255, 0.11);
-      --text: #f2f4f8;
-      --muted: #9aa3b8;
+      --bg: #0a0c12;
+      --surface: rgba(18, 21, 32, 0.72);
+      --surface-soft: rgba(255, 255, 255, 0.04);
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f5fa;
+      --muted: #8e98ae;
       --accent: #5865f2;
-      --accent-soft: rgba(88, 101, 242, 0.18);
+      --accent-soft: rgba(88, 101, 242, 0.16);
       --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
       --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
       --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.14);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       min-height: 100vh;
       font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
       background:
-        radial-gradient(circle at 18% 15%, rgba(88, 101, 242, 0.22), transparent 44%),
-        radial-gradient(circle at 82% 85%, rgba(34, 197, 94, 0.12), transparent 42%),
+        radial-gradient(circle at 50% 0%, rgba(88, 101, 242, 0.22), transparent 52%),
+        radial-gradient(circle at 50% 100%, rgba(34, 197, 94, 0.1), transparent 46%),
         var(--bg);
       color: var(--text);
       display: flex;
       align-items: center;
       justify-content: center;
       padding: 24px 16px;
+      text-align: center;
     }
     .card {
       width: 100%;
-      max-width: 600px;
+      max-width: 440px;
       background: var(--surface);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
       border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 28px;
-      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+      border-radius: 22px;
+      padding: 32px 26px 26px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
     }
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
-      font-weight: 800;
-      font-size: 15px;
-      letter-spacing: 0.02em;
-      color: var(--text);
-      text-decoration: none;
-      margin-bottom: 20px;
-    }
-    .brand-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: var(--accent);
-      box-shadow: 0 0 10px rgba(88, 101, 242, 0.75);
-    }
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
       gap: 8px;
-      padding: 5px 12px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.02em;
-      margin-bottom: 14px;
-      background: var(--accent-soft);
-      color: #c7d2fe;
-      border: 1px solid rgba(88, 101, 242, 0.35);
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      text-decoration: none;
+      margin-bottom: 24px;
+      transition: color 140ms ease;
     }
-    .status-pill.offline {
-      background: rgba(245, 158, 11, 0.14);
-      color: #fcd34d;
-      border-color: rgba(245, 158, 11, 0.38);
+    .brand:hover { color: var(--text); }
+    .brand img {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
     }
-    .status-pill.revoked {
-      background: rgba(239, 68, 68, 0.14);
-      color: #fca5a5;
-      border-color: rgba(239, 68, 68, 0.38);
+    .state {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
     }
-    .spinner {
-      width: 13px;
-      height: 13px;
-      border: 2px solid rgba(255, 255, 255, 0.22);
-      border-top-color: #a5b4fc;
+    .hero-ring {
+      width: 74px;
+      height: 74px;
       border-radius: 50%;
-      animation: spin 0.75s linear infinite;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 18px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(88, 101, 242, 0.36);
+      color: #a5b4fc;
+      position: relative;
+    }
+    .hero-ring svg {
+      width: 34px;
+      height: 34px;
+    }
+    .hero-ring.offline {
+      background: var(--amber-soft);
+      border-color: rgba(245, 158, 11, 0.38);
+      color: #fcd34d;
+    }
+    .hero-ring.revoked,
+    .hero-ring.invalid {
+      background: var(--red-soft);
+      border-color: rgba(239, 68, 68, 0.38);
+      color: #fca5a5;
+    }
+    .hero-ring.loading::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(165, 180, 252, 0.14);
+      border-top-color: #818cf8;
+      animation: spin 0.9s linear infinite;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
     h1 {
-      font-size: 24px;
+      font-size: 21px;
       line-height: 1.25;
       font-weight: 800;
-      margin-bottom: 10px;
-    }
-    .desc {
-      color: var(--muted);
-      font-size: 14.5px;
-      line-height: 1.6;
-      margin-bottom: 18px;
+      letter-spacing: -0.01em;
+      margin-bottom: 12px;
     }
     .file-chip {
       display: none;
       align-items: center;
-      gap: 10px;
-      padding: 10px 14px;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.09);
+      justify-content: center;
+      gap: 7px;
+      max-width: 100%;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      border: 1px solid rgba(255, 255, 255, 0.08);
       font-family: "JetBrains Mono", monospace;
-      font-size: 13px;
-      color: #e2e8f0;
+      font-size: 12px;
+      color: #dbe3f3;
       margin-bottom: 18px;
       word-break: break-all;
     }
-    .file-chip.visible { display: flex; }
-    .reasons {
-      list-style: none;
+    .file-chip.visible { display: inline-flex; }
+    .file-chip svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      color: var(--muted);
+    }
+    .hint-chips {
       display: flex;
-      flex-direction: column;
+      flex-wrap: wrap;
+      justify-content: center;
       gap: 8px;
       margin-bottom: 22px;
-      padding: 14px 16px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.03);
+    }
+    .hint-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: var(--surface-soft);
       border: 1px solid rgba(255, 255, 255, 0.07);
+      font-size: 12px;
+      font-weight: 600;
+      color: #c7d0e2;
     }
-    .reasons li {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      font-size: 13.5px;
-      color: #cbd5e1;
-      line-height: 1.45;
-    }
-    .reasons li::before {
-      content: "";
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--amber);
-      margin-top: 7px;
+    .hint-chip svg {
+      width: 13px;
+      height: 13px;
+      color: var(--amber);
       flex-shrink: 0;
+    }
+    .hint-chip.revoked svg,
+    .hint-chip.invalid svg {
+      color: var(--red);
     }
     .actions {
       display: flex;
-      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
       gap: 10px;
-      margin-bottom: 6px;
+      flex-wrap: wrap;
     }
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      padding: 10px 16px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      gap: 7px;
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.13);
       background: rgba(255, 255, 255, 0.06);
       color: var(--text);
       font-family: inherit;
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 700;
       text-decoration: none;
       cursor: pointer;
       transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease;
     }
+    .btn svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
     .btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.24); }
-    .btn:active { transform: scale(0.98); }
+    .btn:active { transform: scale(0.97); }
+    .btn-icon {
+      width: 40px;
+      padding: 0;
+    }
     .btn-primary {
       background: var(--accent);
       border-color: rgba(165, 180, 252, 0.45);
       color: #ffffff;
     }
     .btn-primary:hover { background: #4752c4; }
+    .btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(88, 101, 242, 0.45);
+      color: #c7d2fe;
+    }
     .info-panel {
       display: none;
+      width: 100%;
       margin-top: 20px;
-      padding-top: 20px;
-      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      padding-top: 18px;
+      border-top: 1px solid rgba(255, 255, 255, 0.09);
     }
     .info-panel.open { display: block; }
-    .info-panel h2 {
-      font-size: 15px;
-      font-weight: 800;
-      margin-bottom: 12px;
-      color: #ffffff;
-    }
     .sys-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 10px;
+      gap: 9px;
     }
-    @media (max-width: 540px) {
+    @media (max-width: 400px) {
       .sys-grid { grid-template-columns: 1fr; }
     }
     .sys-item {
-      padding: 12px 14px;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.035);
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 13px 10px;
+      border-radius: 13px;
+      background: var(--surface-soft);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
     }
-    .sys-item h3 {
-      font-size: 13px;
-      font-weight: 700;
-      margin-bottom: 4px;
+    .sys-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
       display: flex;
       align-items: center;
-      gap: 7px;
+      justify-content: center;
+      background: var(--green-soft);
+      color: #86efac;
     }
-    .sys-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--green);
-      flex-shrink: 0;
+    .sys-icon.amber { background: var(--amber-soft); color: #fcd34d; }
+    .sys-icon.accent { background: var(--accent-soft); color: #a5b4fc; }
+    .sys-icon svg { width: 16px; height: 16px; }
+    .sys-name {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
     }
-    .sys-item p {
-      font-size: 12.5px;
-      line-height: 1.5;
+    .sys-meta {
+      font-size: 11px;
+      font-weight: 600;
       color: var(--muted);
     }
     .hidden { display: none !important; }
@@ -235,60 +277,112 @@
 </head>
 <body>
   <main class="card">
-    <a class="brand" href="../index.html">
-      <span class="brand-dot"></span>
+    <a class="brand" href="../index.html" aria-label="DiscordP2P">
+      <img src="../favicon.png" alt="" />
       <span>DiscordP2P</span>
     </a>
 
-    <div id="stateLoading">
-      <div class="status-pill"><span class="spinner"></span><span>Comprobando conexión con el emisor</span></div>
-      <h1>Conectando con el archivo...</h1>
-      <p class="desc">Estamos verificando si el túnel del emisor está activo para redirigirte automáticamente.</p>
-      <div id="loadingFileChip" class="file-chip"></div>
-    </div>
+    <section id="stateLoading" class="state" aria-live="polite">
+      <div class="hero-ring loading" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 12h14"/>
+          <path d="m12 5 7 7-7 7"/>
+        </svg>
+      </div>
+      <h1>Conectando...</h1>
+      <div id="loadingFileChip" class="file-chip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <path d="M14 2v6h6"/>
+        </svg>
+        <span id="loadingFileName"></span>
+      </div>
+    </section>
 
-    <div id="stateError" class="hidden">
-      <div id="errPill" class="status-pill offline">Emisor desconectado</div>
-      <h1 id="errTitle">Este archivo ya no está disponible</h1>
-      <p id="errDesc" class="desc">
-        El enlace directo de DiscordP2P no responde en este momento porque el equipo del emisor dejó de servirlo.
-      </p>
-      <div id="errorFileChip" class="file-chip"></div>
-
-      <ul id="errReasons" class="reasons">
-        <li>El emisor ha apagado su ordenador o ha perdido conexión a internet.</li>
-        <li>Ha cerrado Discord o detenido el túnel de Cloudflare / sesión P2P.</li>
-        <li>Ha cancelado o revocado manualmente el archivo desde su gestor de transmisiones.</li>
-      </ul>
-
-      <div class="actions">
-        <button type="button" id="retryBtn" class="btn btn-primary">Reintentar conexión</button>
-        <button type="button" id="toggleInfoBtn" class="btn">Cómo funciona DiscordP2P</button>
-        <a class="btn" href="../index.html">Web oficial</a>
+    <section id="stateError" class="state hidden" aria-live="polite">
+      <div id="errRing" class="hero-ring offline" aria-hidden="true"></div>
+      <h1 id="errTitle">Sin conexión</h1>
+      <div id="errorFileChip" class="file-chip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <path d="M14 2v6h6"/>
+        </svg>
+        <span id="errorFileName"></span>
       </div>
 
-      <section id="infoPanel" class="info-panel">
-        <h2>Sistemas de transmisión de archivos de DiscordP2P</h2>
+      <div id="errHints" class="hint-chips"></div>
+
+      <div class="actions">
+        <button type="button" id="retryBtn" class="btn btn-primary" title="Reintentar" aria-label="Reintentar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+            <path d="M3 3v5h5"/>
+          </svg>
+          <span>Reintentar</span>
+        </button>
+        <button type="button" id="toggleInfoBtn" class="btn btn-icon" title="Cómo funciona" aria-label="Cómo funciona" aria-expanded="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M12 16v-4"/>
+            <path d="M12 8h.01"/>
+          </svg>
+        </button>
+        <a class="btn btn-icon" href="../index.html" title="Inicio" aria-label="Inicio">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5 12 3l9 7.5"/>
+            <path d="M5 10v10h14V10"/>
+          </svg>
+        </a>
+      </div>
+
+      <section id="infoPanel" class="info-panel" aria-label="Métodos de transmisión">
         <div class="sys-grid">
           <div class="sys-item">
-            <h3><span class="sys-dot"></span>Túnel Cloudflare</h3>
-            <p>Envía y reproduce archivos sin límite de tamaño directamente desde el PC del emisor ocultando su IP. Requiere que el PC y el túnel sigan activos.</p>
+            <span class="sys-icon amber" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+              </svg>
+            </span>
+            <span class="sys-name">Cloudflare</span>
+            <span class="sys-meta">Ilimitado · PC activo</span>
           </div>
           <div class="sys-item">
-            <h3><span class="sys-dot"></span>WebRTC P2P Directo</h3>
-            <p>Transferencia punto a punto sin servidor intermedio para velocidad máxima. Necesita que el emisor mantenga Discord abierto durante la descarga.</p>
+            <span class="sys-icon accent" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="6" cy="12" r="2.5"/>
+                <circle cx="18" cy="12" r="2.5"/>
+                <path d="M8.5 12h7"/>
+                <path d="M12 6v2"/>
+                <path d="M12 16v2"/>
+              </svg>
+            </span>
+            <span class="sys-name">WebRTC P2P</span>
+            <span class="sys-meta">Directo · Discord activo</span>
           </div>
           <div class="sys-item">
-            <h3><span class="sys-dot"></span>Gofile</h3>
-            <p>Subida anónima a la nube gratuita sin límite estricto. El enlace sigue funcionando aunque el emisor apague el ordenador.</p>
+            <span class="sys-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 16V4"/>
+                <path d="m7 9 5-5 5 5"/>
+                <path d="M4 20h16"/>
+              </svg>
+            </span>
+            <span class="sys-name">Gofile</span>
+            <span class="sys-meta">Nube · Sin PC</span>
           </div>
           <div class="sys-item">
-            <h3><span class="sys-dot"></span>Litterbox</h3>
-            <p>Alojamiento temporal en la nube (hasta 1 GB, caducidad de 1h a 72h). Ideal para compartir archivos cuando el PC no quedará encendido.</p>
+            <span class="sys-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M12 7v5l3 2"/>
+              </svg>
+            </span>
+            <span class="sys-name">Litterbox</span>
+            <span class="sys-meta">1 GB · 1h–72h</span>
           </div>
         </div>
       </section>
-    </div>
+    </section>
   </main>
 
   <script>
@@ -305,49 +399,82 @@
       const stateError = document.getElementById("stateError");
       const loadingFileChip = document.getElementById("loadingFileChip");
       const errorFileChip = document.getElementById("errorFileChip");
-      const errPill = document.getElementById("errPill");
+      const loadingFileName = document.getElementById("loadingFileName");
+      const errorFileName = document.getElementById("errorFileName");
+      const errRing = document.getElementById("errRing");
       const errTitle = document.getElementById("errTitle");
-      const errDesc = document.getElementById("errDesc");
+      const errHints = document.getElementById("errHints");
       const retryBtn = document.getElementById("retryBtn");
       const toggleInfoBtn = document.getElementById("toggleInfoBtn");
       const infoPanel = document.getElementById("infoPanel");
 
+      const ICONS = {
+        cloudOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 2 20 20"/><path d="M5.78 5.78A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.31-.19"/><path d="M12.6 5A7 7 0 0 1 17.5 10a4.5 4.5 0 0 1 4.1 6.36"/></svg>',
+        peerOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="m9 9 6 6"/><path d="m15 9-6 6"/></svg>',
+        revoked: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+        linkOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7"/><path d="M15 7h2a5 5 0 0 1 4 8"/><path d="m2 2 20 20"/></svg>',
+        power: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>',
+        wifiOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 2 20 20"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/><path d="M12 20h.01"/></svg>',
+        clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+        trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>'
+      };
+
       if (filename) {
-        loadingFileChip.textContent = filename;
+        loadingFileName.textContent = filename;
         loadingFileChip.classList.add("visible");
-        errorFileChip.textContent = filename;
+        errorFileName.textContent = filename;
         errorFileChip.classList.add("visible");
       }
 
       toggleInfoBtn.addEventListener("click", function () {
         const open = infoPanel.classList.toggle("open");
-        toggleInfoBtn.textContent = open ? "Ocultar información" : "Cómo funciona DiscordP2P";
+        toggleInfoBtn.classList.toggle("active", open);
+        toggleInfoBtn.setAttribute("aria-expanded", String(open));
       });
+
+      function setHints(items, tone) {
+        errHints.innerHTML = items.map(function (it) {
+          return '<span class="hint-chip ' + (tone || "") + '">' + it.icon + '<span>' + it.label + '</span></span>';
+        }).join("");
+      }
 
       function showError(kind) {
         stateLoading.classList.add("hidden");
         stateError.classList.remove("hidden");
+        retryBtn.classList.remove("hidden");
+
         if (kind === "revoked") {
-          errPill.className = "status-pill revoked";
-          errPill.textContent = "Enlace revocado o caducado";
-          errTitle.textContent = "El emisor dejó de compartir este archivo";
-          errDesc.textContent = "El túnel sigue activo, pero este archivo concreto fue cancelado, revocado o alcanzó su límite de caducidad.";
+          errRing.className = "hero-ring revoked";
+          errRing.innerHTML = ICONS.revoked;
+          errTitle.textContent = "Enlace revocado";
+          setHints([
+            { icon: ICONS.trash, label: "Cancelado" },
+            { icon: ICONS.clock, label: "Caducado" }
+          ], "revoked");
         } else if (kind === "webrtc") {
-          errPill.className = "status-pill offline";
-          errPill.textContent = "Sesión P2P desconectada";
-          errTitle.textContent = "El emisor WebRTC no está conectado";
-          errDesc.textContent = "Este archivo se compartió por conexión directa P2P. El emisor ha cerrado Discord, apagado el ordenador o cancelado la compartición.";
+          errRing.className = "hero-ring offline";
+          errRing.innerHTML = ICONS.peerOff;
+          errTitle.textContent = "P2P desconectado";
+          setHints([
+            { icon: ICONS.power, label: "PC apagado" },
+            { icon: ICONS.wifiOff, label: "Discord cerrado" }
+          ], "offline");
         } else if (kind === "invalid") {
-          errPill.className = "status-pill revoked";
-          errPill.textContent = "Enlace no válido";
-          errTitle.textContent = "No se encontró un destino válido";
-          errDesc.textContent = "Este enlace de DiscordP2P está incompleto o ya no apunta a ningún archivo activo.";
+          errRing.className = "hero-ring invalid";
+          errRing.innerHTML = ICONS.linkOff;
+          errTitle.textContent = "Enlace no válido";
+          setHints([
+            { icon: ICONS.linkOff, label: "Incompleto" }
+          ], "invalid");
           retryBtn.classList.add("hidden");
         } else {
-          errPill.className = "status-pill offline";
-          errPill.textContent = "Túnel desconectado";
-          errTitle.textContent = "El emisor ha cerrado el túnel o apagado su PC";
-          errDesc.textContent = "No hemos podido conectar con el túnel de DiscordP2P. En lugar de mostrarte el error 1033 de Cloudflare, te avisamos de que el archivo ya no está en línea.";
+          errRing.className = "hero-ring offline";
+          errRing.innerHTML = ICONS.cloudOff;
+          errTitle.textContent = "Túnel desconectado";
+          setHints([
+            { icon: ICONS.power, label: "PC apagado" },
+            { icon: ICONS.wifiOff, label: "Túnel cerrado" }
+          ], "offline");
         }
       }
 
