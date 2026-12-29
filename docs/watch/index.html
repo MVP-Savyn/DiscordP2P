@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DiscordP2P Player</title>
+  <link rel="icon" type="image/png" href="../favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #080a0f;
+      --surface: rgba(16, 19, 28, 0.84);
+      --surface-soft: rgba(255, 255, 255, 0.06);
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f5fa;
+      --muted: #939db3;
+      --accent: #5865f2;
+      --accent-hover: #4752c4;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; }
+    body {
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(88, 101, 242, 0.16), transparent 46%),
+        var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(10, 12, 18, 0.78);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      flex-wrap: wrap;
+    }
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--muted);
+      text-decoration: none;
+      flex-shrink: 0;
+    }
+    .brand:hover { color: var(--text); }
+    .brand img { width: 20px; height: 20px; border-radius: 5px; }
+    .sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; }
+    .file-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pills {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-family: "JetBrains Mono", monospace;
+    }
+    .pill.accent {
+      color: #c7d2fe;
+      border-color: rgba(88, 101, 242, 0.42);
+      background: rgba(88, 101, 242, 0.16);
+      font-family: inherit;
+    }
+    main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      gap: 14px;
+    }
+    .stage {
+      position: relative;
+      width: 100%;
+      max-width: 1200px;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #000;
+    }
+    .sub-overlay {
+      position: absolute;
+      left: 5%;
+      right: 5%;
+      bottom: 64px;
+      text-align: center;
+      font-size: clamp(15px, 2.2vw, 24px);
+      font-weight: 700;
+      line-height: 1.32;
+      color: #fff;
+      text-shadow: 0 2px 6px rgba(0,0,0,0.92), 0 0 2px rgba(0,0,0,1);
+      pointer-events: none;
+      white-space: pre-line;
+    }
+    .overlay-card {
+      position: absolute;
+      inset: 0;
+      background: rgba(8, 10, 15, 0.92);
+      backdrop-filter: blur(12px);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 28px;
+      text-align: center;
+    }
+    .overlay-card.show { display: flex; }
+    .icon-ring {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fcd34d;
+    }
+    .icon-ring.err {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+    .overlay-card h2 { font-size: 20px; font-weight: 800; }
+    .overlay-card p { max-width: 480px; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .toolbar {
+      width: 100%;
+      max-width: 1200px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn, select.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.11); border-color: rgba(255, 255, 255, 0.2); }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary {
+      background: var(--accent);
+      border-color: transparent;
+      color: #fff;
+    }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+    select.btn { padding-right: 10px; }
+    select.btn option { background: #121520; color: #f3f5fa; }
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: rgba(18, 22, 34, 0.94);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    @media (max-width: 720px) {
+      .topbar { padding: 12px 14px; }
+      .sep { display: none; }
+      main { padding: 12px; }
+      .stage { border-radius: 12px; aspect-ratio: auto; min-height: 220px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <a class="brand" href="../index.html">
+        <img src="../favicon.png" alt="" />
+        <span>DiscordP2P</span>
+      </a>
+      <span class="sep"></span>
+      <span class="file-title" id="fileTitle">Cargando vídeo...</span>
+    </div>
+    <div class="pills">
+      <span class="pill accent" id="providerPill">Pomf2</span>
+      <span class="pill" id="sizePill" style="display:none"></span>
+    </div>
+  </header>
+
+  <main>
+    <div class="stage" id="stage">
+      <video id="video" controls playsinline preload="metadata"></video>
+      <div class="sub-overlay" id="subOverlay"></div>
+
+      <div class="overlay-card" id="invalidCard">
+        <div class="icon-ring err">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        </div>
+        <h2>Enlace no válido</h2>
+        <p>No se encontró una dirección de vídeo válida en este enlace.</p>
+        <a class="btn primary" href="../index.html">Volver al inicio</a>
+      </div>
+
+      <div class="overlay-card" id="errorCard">
+        <div class="icon-ring">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </div>
+        <h2>Tu navegador no puede decodificar este archivo</h2>
+        <p id="errorDesc">Algunos vídeos .mkv con audio AC3/DTS o códec HEVC no son compatibles con el reproductor del navegador. Puedes descargarlo o abrir el enlace directo en VLC o MPV.</p>
+        <div class="btn-row">
+          <a class="btn primary" id="errDownloadBtn" href="#" download>Descargar original</a>
+          <button class="btn" id="errCopyBtn" type="button">Copiar enlace (VLC)</button>
+          <button class="btn" id="errRetryBtn" type="button">Reintentar</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="btn-row">
+        <button class="btn" id="pipBtn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1" fill="currentColor"/></svg>
+          <span>PiP</span>
+        </button>
+        <label class="btn" for="subInput">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 15h4M13 15h4M7 11h2M11 11h6"/></svg>
+          <span id="subLabel">Subtítulos</span>
+        </label>
+        <input id="subInput" type="file" accept=".srt,.vtt" style="display:none" />
+        <select class="btn" id="speedSelect" aria-label="Velocidad de reproducción">
+          <option value="0.5">0.5x</option>
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1x</option>
+          <option value="1.25">1.25x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2x</option>
+        </select>
+      </div>
+
+      <div class="btn-row">
+        <button class="btn" id="copyBtn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span>Copiar enlace</span>
+        </button>
+        <a class="btn primary" id="downloadBtn" href="#" download>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Descargar original</span>
+        </a>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const rawHash = location.hash.startsWith("#") ? location.hash.slice(1) : location.search.replace(/^\?/, "");
+      const params = new URLSearchParams(rawHash);
+      const videoUrl = params.get("u") || "";
+      const fileName = params.get("n") || "";
+      const provider = (params.get("p") || "pomf2").toLowerCase();
+      const sizeBytes = Number(params.get("s") || 0);
+
+      const fileTitleEl = document.getElementById("fileTitle");
+      const providerPillEl = document.getElementById("providerPill");
+      const sizePillEl = document.getElementById("sizePill");
+      const videoEl = document.getElementById("video");
+      const invalidCard = document.getElementById("invalidCard");
+      const errorCard = document.getElementById("errorCard");
+      const downloadBtn = document.getElementById("downloadBtn");
+      const errDownloadBtn = document.getElementById("errDownloadBtn");
+      const copyBtn = document.getElementById("copyBtn");
+      const errCopyBtn = document.getElementById("errCopyBtn");
+      const errRetryBtn = document.getElementById("errRetryBtn");
+      const pipBtn = document.getElementById("pipBtn");
+      const speedSelect = document.getElementById("speedSelect");
+      const subInput = document.getElementById("subInput");
+      const subLabel = document.getElementById("subLabel");
+      const subOverlay = document.getElementById("subOverlay");
+      const toastEl = document.getElementById("toast");
+
+      let cues = [];
+      let toastTimer = 0;
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2000);
+      }
+
+      function formatSize(bytes) {
+        if (!Number.isFinite(bytes) || bytes <= 0) return "";
+        const units = ["B", "KB", "MB", "GB", "TB"];
+        let i = 0, v = bytes;
+        while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+        return v.toFixed(i === 0 ? 0 : 2) + " " + units[i];
+      }
+
+      function isSafeUrl(u) {
+        try {
+          const parsed = new URL(u);
+          return parsed.protocol === "https:" || (parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"));
+        } catch {
+          return false;
+        }
+      }
+
+      function parseSubs(raw) {
+        const text = raw.replace(/\r/g, "").replace(/^\uFEFF/, "");
+        const blocks = text.split(/\n{2,}/);
+        const out = [];
+        const timeRe = /(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})/;
+        const toSec = (h, m, s, ms) => (h ? parseInt(h, 10) : 0) * 3600 + parseInt(m, 10) * 60 + parseInt(s, 10) + parseInt(ms, 10) / 1000;
+        for (const b of blocks) {
+          const lines = b.split("\n").map(l => l.trim()).filter(Boolean);
+          const idx = lines.findIndex(l => timeRe.test(l));
+          if (idx === -1) continue;
+          const m = timeRe.exec(lines[idx]);
+          if (!m) continue;
+          const cueText = lines.slice(idx + 1).join("\n").replace(/<[^>]+>/g, "").trim();
+          if (cueText) out.push({ start: toSec(m[1], m[2], m[3], m[4]), end: toSec(m[5], m[6], m[7], m[8]), text: cueText });
+        }
+        return out;
+      }
+
+      if (!isSafeUrl(videoUrl)) {
+        fileTitleEl.textContent = "Enlace no válido";
+        invalidCard.classList.add("show");
+        videoEl.style.display = "none";
+        return;
+      }
+
+      const displayName = fileName || decodeURIComponent(new URL(videoUrl).pathname.split("/").filter(Boolean).pop() || "video");
+      document.title = displayName + " — DiscordP2P";
+      fileTitleEl.textContent = displayName;
+      providerPillEl.textContent = provider === "pomf2" ? "Pomf2" : (provider === "litterbox" ? "Litterbox" : "Directo");
+      if (sizeBytes > 0) {
+        sizePillEl.textContent = formatSize(sizeBytes);
+        sizePillEl.style.display = "";
+      }
+
+      downloadBtn.href = videoUrl;
+      downloadBtn.setAttribute("download", displayName);
+      errDownloadBtn.href = videoUrl;
+      errDownloadBtn.setAttribute("download", displayName);
+
+      // No crossorigin attribute so cross-origin hosts without ACAO (like pomf2.lain.la) play cleanly
+      videoEl.src = videoUrl;
+
+      if ("mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({ title: displayName, artist: "DiscordP2P" });
+          navigator.mediaSession.setActionHandler("play", () => videoEl.play().catch(() => {}));
+          navigator.mediaSession.setActionHandler("pause", () => videoEl.pause());
+          navigator.mediaSession.setActionHandler("seekbackward", d => { videoEl.currentTime = Math.max(0, videoEl.currentTime - (d.seekOffset || 10)); });
+          navigator.mediaSession.setActionHandler("seekforward", d => { videoEl.currentTime = Math.min(videoEl.duration || Infinity, videoEl.currentTime + (d.seekOffset || 10)); });
+        } catch {}
+      }
+
+      videoEl.addEventListener("error", () => {
+        errorCard.classList.add("show");
+      });
+      videoEl.addEventListener("canplay", () => {
+        errorCard.classList.remove("show");
+      });
+      videoEl.addEventListener("timeupdate", () => {
+        if (!cues.length) { subOverlay.textContent = ""; return; }
+        const t = videoEl.currentTime;
+        const active = cues.filter(c => t >= c.start && t <= c.end).map(c => c.text).join("\n");
+        if (subOverlay.textContent !== active) subOverlay.textContent = active;
+      });
+
+      async function copyDirect() {
+        try {
+          await navigator.clipboard.writeText(videoUrl);
+          showToast("Enlace directo copiado");
+        } catch {
+          showToast("No se pudo copiar");
+        }
+      }
+      copyBtn.addEventListener("click", copyDirect);
+      errCopyBtn.addEventListener("click", copyDirect);
+      errRetryBtn.addEventListener("click", () => {
+        errorCard.classList.remove("show");
+        videoEl.load();
+        videoEl.play().catch(() => {});
+      });
+
+      speedSelect.addEventListener("change", () => {
+        videoEl.playbackRate = Number(speedSelect.value) || 1;
+      });
+
+      pipBtn.addEventListener("click", async () => {
+        try {
+          if (document.pictureInPictureElement) {
+            await document.exitPictureInPicture();
+          } else if (typeof videoEl.requestPictureInPicture === "function") {
+            videoEl.disablePictureInPicture = false;
+            await videoEl.requestPictureInPicture();
+          } else if (typeof videoEl.webkitSetPresentationMode === "function") {
+            videoEl.webkitSetPresentationMode("picture-in-picture");
+          } else {
+            showToast("PiP no compatible en este navegador");
+          }
+        } catch {
+          showToast("No se pudo activar PiP");
+        }
+      });
+
+      subInput.addEventListener("change", async () => {
+        const file = subInput.files && subInput.files[0];
+        if (!file) return;
+        const txt = await file.text();
+        cues = parseSubs(txt);
+        subLabel.textContent = cues.length ? file.name.slice(0, 18) : "Subtítulos";
+        showToast(cues.length ? "Subtítulos cargados" : "No se detectaron líneas válidas");
+        subInput.value = "";
+      });
+
+      document.addEventListener("keydown", e => {
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+        if (e.key === " ") { e.preventDefault(); videoEl.paused ? videoEl.play().catch(() => {}) : videoEl.pause(); }
+        else if (e.key === "ArrowLeft") { videoEl.currentTime = Math.max(0, videoEl.currentTime - 5); }
+        else if (e.key === "ArrowRight") { videoEl.currentTime = Math.min(videoEl.duration || Infinity, videoEl.currentTime + 5); }
+        else if (e.key.toLowerCase() === "m") { videoEl.muted = !videoEl.muted; }
+        else if (e.key.toLowerCase() === "f") {
+          document.fullscreenElement ? document.exitFullscreen().catch(() => {}) : document.getElementById("stage").requestFullscreen?.().catch(() => {});
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
