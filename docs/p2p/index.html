@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DiscordP2P</title>
+  <link rel="icon" type="image/png" href="../favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0a0c12;
+      --surface: rgba(18, 21, 32, 0.74);
+      --surface-soft: rgba(255, 255, 255, 0.04);
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f5fa;
+      --muted: #8e98ae;
+      --accent: #5865f2;
+      --accent-soft: rgba(88, 101, 242, 0.16);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.14);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(88, 101, 242, 0.22), transparent 52%),
+        radial-gradient(circle at 50% 100%, rgba(34, 197, 94, 0.1), transparent 46%),
+        var(--bg);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+      text-align: center;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 32px 26px 26px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      text-decoration: none;
+      margin-bottom: 22px;
+      transition: color 140ms ease;
+    }
+    .brand:hover { color: var(--text); }
+    .brand img { width: 18px; height: 18px; border-radius: 5px; }
+    .hero-ring {
+      width: 72px;
+      height: 72px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 16px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(88, 101, 242, 0.36);
+      color: #a5b4fc;
+      position: relative;
+    }
+    .hero-ring svg { width: 32px; height: 32px; }
+    .hero-ring.ok {
+      background: var(--green-soft);
+      border-color: rgba(34, 197, 94, 0.38);
+      color: #86efac;
+    }
+    .hero-ring.err {
+      background: var(--amber-soft);
+      border-color: rgba(245, 158, 11, 0.38);
+      color: #fcd34d;
+    }
+    .hero-ring.loading::after {
+      content: "";
+      position: absolute;
+      inset: -4px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(165, 180, 252, 0.14);
+      border-top-color: #818cf8;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h1 {
+      font-size: 20px;
+      line-height: 1.25;
+      font-weight: 800;
+      margin-bottom: 10px;
+      word-break: break-word;
+    }
+    .meta-chips {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--surface-soft);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11.5px;
+      color: #cfd8e8;
+    }
+    .chip svg { width: 12px; height: 12px; color: var(--muted); flex-shrink: 0; }
+    .status {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 14px;
+      min-height: 18px;
+      line-height: 1.4;
+    }
+    .status.ok { color: #86efac; }
+    .status.err { color: #fcd34d; }
+    .bar-wrap {
+      width: 100%;
+      height: 8px;
+      background: rgba(255, 255, 255, 0.06);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+    .bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), #7c87ff);
+      border-radius: 999px;
+      transition: width 120ms linear;
+    }
+    .stats {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 20px;
+    }
+    .actions {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+    }
+    .btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 42px;
+      padding: 0 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(165, 180, 252, 0.45);
+      background: var(--accent);
+      color: #fff;
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background-color 140ms ease, opacity 140ms ease, transform 100ms ease;
+    }
+    .btn:hover:not(:disabled) { background: #4752c4; }
+    .btn:active:not(:disabled) { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.52; cursor: not-allowed; }
+    .btn-ghost {
+      flex: 0 0 42px;
+      padding: 0;
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(255, 255, 255, 0.13);
+    }
+    .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+    .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <a class="brand" href="../index.html" aria-label="DiscordP2P">
+      <img src="../favicon.png" alt="" />
+      <span>DiscordP2P</span>
+    </a>
+
+    <div id="heroRing" class="hero-ring loading" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="5.5" cy="12" r="2.5"/>
+        <circle cx="18.5" cy="12" r="2.5"/>
+        <path d="M8 12h8"/>
+        <path d="M12 6v2"/>
+        <path d="M12 16v2"/>
+      </svg>
+    </div>
+
+    <h1 id="filename">Archivo P2P</h1>
+
+    <div class="meta-chips">
+      <span class="chip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="5.5" cy="12" r="2.5"/>
+          <circle cx="18.5" cy="12" r="2.5"/>
+          <path d="M8 12h8"/>
+        </svg>
+        <span>WebRTC</span>
+      </span>
+      <span class="chip" id="filesizeChip" style="display:none;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <path d="M14 2v6h6"/>
+        </svg>
+        <span id="filesize"></span>
+      </span>
+    </div>
+
+    <div class="status" id="status" aria-live="polite">Conectando...</div>
+
+    <div class="bar-wrap"><div class="bar" id="bar"></div></div>
+    <div class="stats">
+      <span id="pct">0%</span>
+      <span id="speed">-</span>
+    </div>
+
+    <div class="actions">
+      <button type="button" id="btn" class="btn" disabled>Conectando...</button>
+      <a class="btn btn-ghost" href="../index.html" title="Inicio" aria-label="Inicio">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 10.5 12 3l9 7.5"/>
+          <path d="M5 10v10h14V10"/>
+        </svg>
+      </a>
+    </div>
+  </main>
+
+  <script>
+  (function () {
+    const hash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
+    const params = new URLSearchParams(hash);
+    const targetPeer = params.get("peer");
+    const token = params.get("key");
+    const fallbackName = params.get("name") || "archivo";
+    const fallbackSize = Number(params.get("size") || 0);
+    const sigBase = params.get("sig") || "wss://0.peerjs.com/peerjs";
+
+    const elRing = document.getElementById("heroRing");
+    const elName = document.getElementById("filename");
+    const elSizeChip = document.getElementById("filesizeChip");
+    const elSize = document.getElementById("filesize");
+    const elStatus = document.getElementById("status");
+    const elBar = document.getElementById("bar");
+    const elPct = document.getElementById("pct");
+    const elSpeed = document.getElementById("speed");
+    const btn = document.getElementById("btn");
+
+    const ICON_PEER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="12" r="2.5"/><path d="M8 12h8"/><path d="M12 6v2"/><path d="M12 16v2"/></svg>';
+    const ICON_PEER_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="12" r="2.5"/><path d="M9.5 12h1"/><path d="M13.5 12h1"/><path d="M12 5v3"/><path d="M12 16v3"/><path d="M4 4l16 16"/></svg>';
+    const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg>';
+    const ICON_DL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>';
+    const ICON_RETRY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>';
+
+    const fmtBytes = b => {
+      if (!b) return "0 B";
+      const u = ["B", "KB", "MB", "GB", "TB"];
+      let i = 0;
+      while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+      return `${b.toFixed(i === 0 ? 0 : 2)} ${u[i]}`;
+    };
+
+    const setSize = b => {
+      if (b > 0) {
+        elSize.textContent = fmtBytes(b);
+        elSizeChip.style.display = "inline-flex";
+      }
+    };
+
+    elName.textContent = fallbackName;
+    setSize(fallbackSize);
+
+    if (!targetPeer || !token) {
+      elRing.className = "hero-ring err";
+      elRing.innerHTML = ICON_PEER_OFF;
+      elStatus.className = "status err";
+      elStatus.textContent = "Enlace incompleto";
+      btn.textContent = "No válido";
+      return;
+    }
+
+    const randId = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), x => "abcdefghijklmnopqrstuvwxyz0123456789"[x % 36]).join("");
+    const myId = `dp2p_rx_${randId(12)}`;
+    const wsToken = randId(10);
+
+    const wsUrl = new URL(sigBase);
+    if (wsUrl.hostname.endsWith("peerjs.com") || wsUrl.pathname.endsWith("/peerjs")) {
+      wsUrl.searchParams.set("key", wsUrl.searchParams.get("key") || "peerjs");
+      wsUrl.searchParams.set("id", myId);
+      wsUrl.searchParams.set("token", wsToken);
+      wsUrl.searchParams.set("version", "1.5.4");
+    } else {
+      wsUrl.searchParams.set("id", myId);
+      wsUrl.searchParams.set("token", wsToken);
+    }
+
+    let pc = null;
+    let dc = null;
+    let ws = null;
+    let negTimer = null;
+    let pendingCandidates = [];
+    let connected = false;
+    let failed = false;
+    let fileMeta = { filename: fallbackName, size: fallbackSize, mimeType: "application/octet-stream" };
+    let writable = null;
+    let chunks = [];
+    let received = 0;
+    let startedAt = 0;
+    let writeQueue = Promise.resolve();
+
+    const clearNegTimer = () => {
+      if (negTimer) { clearTimeout(negTimer); negTimer = null; }
+    };
+
+    const cleanupConn = () => {
+      clearNegTimer();
+      try { if (dc) dc.close(); } catch {}
+      try { if (pc) pc.close(); } catch {}
+      try { if (ws) ws.close(); } catch {}
+      dc = null;
+      pc = null;
+      ws = null;
+      pendingCandidates = [];
+    };
+
+    const showConnError = msg => {
+      if (failed) return;
+      failed = true;
+      cleanupConn();
+      elRing.className = "hero-ring err";
+      elRing.innerHTML = ICON_PEER_OFF;
+      elStatus.className = "status err";
+      elStatus.textContent = msg;
+      btn.disabled = false;
+      btn.innerHTML = ICON_RETRY + "<span>Reintentar</span>";
+    };
+
+    const startNegotiation = () => {
+      cleanupConn();
+      failed = false;
+      connected = false;
+      elRing.className = "hero-ring loading";
+      elRing.innerHTML = ICON_PEER;
+      btn.disabled = true;
+      btn.textContent = "Conectando...";
+      elStatus.className = "status";
+      elStatus.textContent = "Conectando con el emisor...";
+
+      const connId = `dc_${randId(10)}`;
+      pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.cloudflare.com:3478" },
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" }
+        ]
+      });
+      dc = pc.createDataChannel("discordp2p", { ordered: true });
+      dc.binaryType = "arraybuffer";
+
+      ws = new WebSocket(wsUrl.toString());
+      const sendSig = obj => ws && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(obj));
+
+      negTimer = setTimeout(() => {
+        if (!connected) {
+          showConnError("Sin respuesta del emisor (PC apagado, Discord cerrado o firewall P2P).");
+        }
+      }, 15000);
+
+      pc.onicecandidate = ev => {
+        if (ev.candidate) {
+          sendSig({
+            type: "CANDIDATE",
+            dst: targetPeer,
+            payload: { candidate: ev.candidate, connectionId: connId, type: "data" }
+          });
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc && pc.iceConnectionState === "failed") {
+          showConnError("NAT o firewall bloqueó la conexión directa P2P.");
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc && pc.connectionState === "failed") {
+          showConnError("No se pudo establecer la conexión P2P.");
+        }
+      };
+
+      ws.onmessage = async ev => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.type === "OPEN") {
+          elStatus.textContent = "Negociando enlace directo...";
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          const offerSdp = pc.localDescription && pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription;
+          sendSig({
+            type: "OFFER",
+            dst: targetPeer,
+            payload: {
+              sdp: offerSdp,
+              connectionId: connId,
+              type: "data",
+              label: "discordp2p",
+              serialization: "binary",
+              reliable: true,
+              browser: "Chrome"
+            }
+          });
+        } else if (msg.type === "ANSWER" && msg.payload?.sdp) {
+          await pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
+          if (pendingCandidates.length) {
+            const list = pendingCandidates.splice(0);
+            for (const c of list) {
+              await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+            }
+          }
+        } else if (msg.type === "CANDIDATE" && msg.payload?.candidate) {
+          if (pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate)).catch(() => {});
+          } else if (pendingCandidates.length < 64) {
+            pendingCandidates.push(msg.payload.candidate);
+          }
+        } else if (msg.type === "ERROR" || msg.type === "EXPIRE" || msg.type === "LEAVE") {
+          showConnError(msg.payload?.msg || "Emisor desconectado o Discord cerrado.");
+        }
+      };
+
+      ws.onerror = () => {
+        showConnError("No se pudo conectar al servidor de señalización.");
+      };
+
+      ws.onclose = () => {
+        if (!connected && !failed) {
+          showConnError("Se cerró la señalización antes de conectar.");
+        }
+      };
+
+      dc.onopen = () => {
+        connected = true;
+        clearNegTimer();
+        elStatus.textContent = "Verificando enlace...";
+        dc.send(JSON.stringify({ type: "AUTH", token }));
+      };
+
+      dc.onmessage = ev => {
+        if (typeof ev.data === "string") {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "ERROR") {
+            showConnError(msg.message || "Enlace no disponible.");
+          } else if (msg.type === "META") {
+            fileMeta = msg;
+            elName.textContent = msg.filename;
+            setSize(msg.size);
+            elRing.className = "hero-ring ok";
+            elRing.innerHTML = ICON_CHECK;
+            elStatus.className = "status ok";
+            elStatus.textContent = "Emisor conectado · Listo";
+            btn.disabled = false;
+            btn.innerHTML = ICON_DL + "<span>Descargar</span>";
+          } else if (msg.type === "EOF") {
+            writeQueue = writeQueue.then(async () => {
+              if (writable) {
+                await writable.close();
+              } else {
+                const blob = new Blob(chunks, { type: fileMeta.mimeType || "application/octet-stream" });
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = fileMeta.filename;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+                chunks = [];
+              }
+              elBar.style.width = "100%";
+              elPct.textContent = "100%";
+              elStatus.className = "status ok";
+              elStatus.textContent = "Descarga completada";
+              btn.disabled = true;
+              btn.innerHTML = ICON_CHECK + "<span>Completado</span>";
+            });
+          }
+          return;
+        }
+
+        const buf = ev.data;
+        received += buf.byteLength;
+        const total = fileMeta.size || 1;
+        const pct = Math.min(100, (received / total) * 100);
+        elBar.style.width = `${pct.toFixed(1)}%`;
+        elPct.textContent = `${pct.toFixed(1)}% (${fmtBytes(received)} / ${fmtBytes(total)})`;
+        const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
+        elSpeed.textContent = `${fmtBytes(received / elapsed)}/s`;
+
+        if (writable) {
+          writeQueue = writeQueue.then(() => writable.write(buf));
+        } else {
+          chunks.push(buf);
+        }
+      };
+    };
+
+    btn.onclick = async () => {
+      if (failed || !connected) {
+        startNegotiation();
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Descargando...";
+      elStatus.className = "status";
+      elStatus.textContent = "Transfiriendo P2P...";
+      received = 0;
+      chunks = [];
+      startedAt = Date.now();
+
+      if ("showSaveFilePicker" in window) {
+        try {
+          const handle = await window.showSaveFilePicker({ suggestedName: fileMeta.filename });
+          writable = await handle.createWritable();
+        } catch (e) {
+          if (e && e.name === "AbortError") {
+            btn.disabled = false;
+            btn.innerHTML = ICON_DL + "<span>Descargar</span>";
+            elStatus.textContent = "Cancelado";
+            return;
+          }
+          writable = null;
+        }
+      }
+
+      dc.send(JSON.stringify({ type: "START", offset: 0 }));
+    };
+
+    startNegotiation();
+  })();
+  </script>
+</body>
+</html>
