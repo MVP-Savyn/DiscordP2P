@@ -21,11 +21,14 @@ type StatsCallback = (shareId: string, patch: Partial<Pick<ShareRecord, "activeD
 export class WebRTCSeeder {
     private ws: WebSocket | null = null;
     private heartbeatTimer: number | null = null;
+    private reconnectTimer: number | null = null;
+    private manualDisconnect = false;
     private peerId: string;
     private wsToken: string;
     private signalingUrl: string;
     private sources = new Map<string, WebRTCShareSource>();
     private activePeers = new Map<string, RTCPeerConnection>();
+    private pendingCandidates = new Map<string, RTCIceCandidateInit[]>();
     private onStats: StatsCallback;
     private connected = false;
     private connectPromise: Promise<string> | null = null;
@@ -68,11 +71,16 @@ export class WebRTCSeeder {
         if (this.signalingUrl !== DEFAULT_SIGNALING_URL) {
             params.set("sig", this.signalingUrl);
         }
-        const sep = /\/p2p$/i.test(base) ? "" : "/";
+        const sep = /\/p2p\/?$/i.test(base) ? (base.endsWith("/") ? "" : "/") : "/";
         return `${base}${sep}#${params.toString()}`;
     }
 
     async ensureConnected(): Promise<string> {
+        this.manualDisconnect = false;
+        if (this.reconnectTimer !== null) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
         if (this.connected && this.ws?.readyState === WebSocket.OPEN) {
             return this.peerId;
         }
@@ -139,9 +147,13 @@ export class WebRTCSeeder {
                     const wasConnected = this.connected;
                     this.connected = false;
                     this.connectPromise = null;
+                    this.ws = null;
                     this.stopHeartbeat();
                     if (!wasConnected) {
                         settleErr(new Error("El servidor de señalización WebRTC cerró la conexión."));
+                    }
+                    if (!this.manualDisconnect && this.sources.size > 0) {
+                        this.scheduleReconnect();
                     }
                 };
             } catch (err) {
@@ -153,7 +165,23 @@ export class WebRTCSeeder {
         return this.connectPromise;
     }
 
+    private scheduleReconnect(delayMs = 2500) {
+        if (this.manualDisconnect || this.reconnectTimer !== null || this.sources.size === 0) return;
+        this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.manualDisconnect || this.sources.size === 0) return;
+            void this.ensureConnected().catch(() => {
+                this.scheduleReconnect(Math.min(15000, delayMs * 2));
+            });
+        }, delayMs);
+    }
+
     disconnect() {
+        this.manualDisconnect = true;
+        if (this.reconnectTimer !== null) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
         this.stopHeartbeat();
         this.connected = false;
         this.connectPromise = null;
@@ -165,6 +193,7 @@ export class WebRTCSeeder {
             try { pc.close(); } catch { /* ignore */ }
         }
         this.activePeers.clear();
+        this.pendingCandidates.clear();
     }
 
     private startHeartbeat() {
@@ -216,6 +245,7 @@ export class WebRTCSeeder {
             pc.onconnectionstatechange = () => {
                 if (["failed", "closed", "disconnected"].includes(pc.connectionState)) {
                     this.activePeers.delete(key);
+                    this.pendingCandidates.delete(key);
                     try { pc.close(); } catch { /* ignore */ }
                 }
             };
@@ -225,14 +255,22 @@ export class WebRTCSeeder {
             };
 
             await pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
+            const queued = this.pendingCandidates.get(key);
+            if (queued?.length) {
+                this.pendingCandidates.delete(key);
+                for (const c of queued) {
+                    await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => { /* ignore */ });
+                }
+            }
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
+            const answerSdp = pc.localDescription?.toJSON ? pc.localDescription.toJSON() : pc.localDescription;
 
             this.sendSignal({
                 type: "ANSWER",
                 dst: remoteId,
                 payload: {
-                    sdp: pc.localDescription,
+                    sdp: answerSdp,
                     connectionId: connId,
                     type: "data",
                     browser: "Chrome"
@@ -240,12 +278,18 @@ export class WebRTCSeeder {
             });
         } else if (msg.type === "CANDIDATE") {
             const pc = this.activePeers.get(key);
-            if (pc && msg.payload?.candidate) {
+            const cand = msg.payload?.candidate;
+            if (!cand) return;
+            if (pc && pc.remoteDescription) {
                 try {
-                    await pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate));
+                    await pc.addIceCandidate(new RTCIceCandidate(cand));
                 } catch {
                     // ignore stale candidate
                 }
+            } else {
+                const list = this.pendingCandidates.get(key) || [];
+                if (list.length < 64) list.push(cand);
+                this.pendingCandidates.set(key, list);
             }
         }
     }
@@ -257,9 +301,11 @@ export class WebRTCSeeder {
         let authedSource: WebRTCShareSource | null = null;
         let cancelled = false;
         let activeCounted = false;
+        let currentRangeId: string | null = null;
 
         const cleanup = () => {
             cancelled = true;
+            currentRangeId = null;
             if (activeCounted && authedSource) {
                 activeCounted = false;
                 const s = authedSource.share;
@@ -307,6 +353,40 @@ export class WebRTCSeeder {
                         });
                     }
                     await this.streamFileOverChannel(authedSource, dc, Number(req.offset) || 0, () => cancelled);
+                } else if (req.type === "READ_RANGE" && authedSource) {
+                    const s = authedSource.share;
+                    if (s.status !== "active") {
+                        dc.send(JSON.stringify({ type: "RANGE_ERROR", reqId: req.reqId, message: "Envío pausado o revocado." }));
+                        return;
+                    }
+                    if (s.folderPath || s.filePaths?.length || s.webFolderEntries?.length) {
+                        dc.send(JSON.stringify({ type: "RANGE_ERROR", reqId: req.reqId, message: "Los archivos .zip virtuales se descargan en flujo secuencial." }));
+                        return;
+                    }
+                    if (!activeCounted) {
+                        activeCounted = true;
+                        s.activeDownloaders++;
+                        s.downloadsCount++;
+                        this.onStats(s.id, {
+                            activeDownloaders: s.activeDownloaders,
+                            downloadsCount: s.downloadsCount
+                        });
+                    }
+                    const reqId = String(req.reqId || "");
+                    currentRangeId = reqId;
+                    const start = Math.max(0, Math.min(s.size - 1, Number(req.start) || 0));
+                    const reqEnd = Number.isFinite(Number(req.end)) ? Number(req.end) : s.size - 1;
+                    // Cap each range response at 2 MB so scrubbing stays instant and RAM stays tiny
+                    const end = Math.max(start, Math.min(s.size - 1, reqEnd, start + 2 * 1024 * 1024 - 1));
+                    dc.send(JSON.stringify({ type: "RANGE_START", reqId, start, end, total: s.size }));
+                    await this.streamRangeOverChannel(authedSource, dc, start, end, () => cancelled || currentRangeId !== reqId);
+                    if (!cancelled && currentRangeId === reqId && dc.readyState === "open") {
+                        dc.send(JSON.stringify({ type: "RANGE_END", reqId }));
+                    }
+                } else if (req.type === "ABORT_RANGE") {
+                    if (currentRangeId === String(req.reqId || "")) {
+                        currentRangeId = null;
+                    }
                 }
             } catch (err: any) {
                 try {
@@ -316,6 +396,51 @@ export class WebRTCSeeder {
         };
     }
 
+    private async streamRangeOverChannel(
+        source: WebRTCShareSource,
+        dc: RTCDataChannel,
+        start: number,
+        endInclusive: number,
+        isCancelled: () => boolean
+    ) {
+        const { share, file, localServerPort } = source;
+        let offset = start;
+        while (offset <= endInclusive && !isCancelled() && dc.readyState === "open") {
+            if (dc.bufferedAmount > MAX_BUFFERED_AMOUNT) {
+                await new Promise<void>(resolve => {
+                    const onLow = () => {
+                        dc.removeEventListener("bufferedamountlow", onLow);
+                        resolve();
+                    };
+                    dc.addEventListener("bufferedamountlow", onLow);
+                    setTimeout(() => {
+                        dc.removeEventListener("bufferedamountlow", onLow);
+                        resolve();
+                    }, 250);
+                });
+                continue;
+            }
+            const end = Math.min(offset + CHUNK_SIZE - 1, endInclusive);
+            let buf: ArrayBuffer;
+            if (file) {
+                buf = await file.slice(offset, end + 1).arrayBuffer();
+            } else if (localServerPort) {
+                const resp = await fetch(`http://127.0.0.1:${localServerPort}/dl/${share.token}/${encodeURIComponent(share.filename)}`, {
+                    headers: { Range: `bytes=${offset}-${end}` }
+                });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status} leyendo disco local`);
+                buf = await resp.arrayBuffer();
+            } else {
+                throw new Error("Sin fuente de lectura disponible.");
+            }
+            if (isCancelled() || dc.readyState !== "open") break;
+            dc.send(buf);
+            offset += buf.byteLength;
+            share.bytesServed += buf.byteLength;
+            this.onStats(share.id, { bytesServed: share.bytesServed });
+        }
+    }
+
     private async streamFileOverChannel(
         source: WebRTCShareSource,
         dc: RTCDataChannel,
@@ -323,6 +448,68 @@ export class WebRTCSeeder {
         isCancelled: () => boolean
     ) {
         const { share, file, localServerPort } = source;
+        const isVirtualZip = Boolean(share.folderPath || share.filePaths?.length || share.webFolderEntries?.length);
+
+        if (isVirtualZip && localServerPort) {
+            const abortCtrl = new AbortController();
+            const resp = await fetch(`http://127.0.0.1:${localServerPort}/dl/${share.token}/${encodeURIComponent(share.filename)}`, {
+                signal: abortCtrl.signal
+            });
+            if (!resp.ok || !resp.body) {
+                throw new Error(`HTTP ${resp.status} leyendo ZIP virtual`);
+            }
+            const reader = resp.body.getReader();
+            let toSkip = Math.max(0, startOffset);
+            try {
+                while (!isCancelled() && dc.readyState === "open") {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    if (!value || value.byteLength === 0) continue;
+                    let slice = value;
+                    if (toSkip > 0) {
+                        if (toSkip >= slice.byteLength) {
+                            toSkip -= slice.byteLength;
+                            continue;
+                        }
+                        slice = slice.subarray(toSkip);
+                        toSkip = 0;
+                    }
+                    let pos = 0;
+                    while (pos < slice.byteLength && !isCancelled() && dc.readyState === "open") {
+                        if (dc.bufferedAmount > MAX_BUFFERED_AMOUNT) {
+                            await new Promise<void>(resolve => {
+                                const onLow = () => {
+                                    dc.removeEventListener("bufferedamountlow", onLow);
+                                    resolve();
+                                };
+                                dc.addEventListener("bufferedamountlow", onLow);
+                                setTimeout(() => {
+                                    dc.removeEventListener("bufferedamountlow", onLow);
+                                    resolve();
+                                }, 300);
+                            });
+                            continue;
+                        }
+                        const end = Math.min(pos + CHUNK_SIZE, slice.byteLength);
+                        const chunk = slice.subarray(pos, end);
+                        dc.send(chunk);
+                        pos = end;
+                        share.bytesServed += chunk.byteLength;
+                        this.onStats(share.id, { bytesServed: share.bytesServed });
+                    }
+                }
+            } finally {
+                if (isCancelled() || dc.readyState !== "open") {
+                    abortCtrl.abort();
+                }
+                await reader.cancel().catch(() => { /* ignore */ });
+            }
+            if (!isCancelled() && dc.readyState === "open") {
+                dc.send(JSON.stringify({ type: "EOF" }));
+            }
+            return;
+        }
+
         let offset = startOffset;
 
         while (offset < share.size && !isCancelled() && dc.readyState === "open") {
@@ -427,6 +614,7 @@ export async function downloadWebRtcInDiscord(
         let fileMeta = { filename: fallbackName, size: fallbackSize, mimeType: "application/octet-stream" };
         let chunks: ArrayBuffer[] = [];
         let received = 0;
+        let pendingCandidates: RTCIceCandidateInit[] = [];
         let writeQueue = Promise.resolve();
 
         const cleanup = () => {
@@ -460,6 +648,13 @@ export async function downloadWebRtcInDiscord(
             }
         };
 
+        pc.oniceconnectionstatechange = () => {
+            if (pc.iceConnectionState === "failed") {
+                clearTimeout(timeout);
+                fail(new Error("Conexión P2P bloqueada por NAT o firewall."));
+            }
+        };
+
         ws.onerror = () => fail(new Error("No se pudo conectar al servidor de señalización WebRTC."));
 
         ws.onmessage = async ev => {
@@ -468,21 +663,37 @@ export async function downloadWebRtcInDiscord(
                 if (msg.type === "OPEN") {
                     const offer = await pc.createOffer();
                     await pc.setLocalDescription(offer);
+                    const offerSdp = pc.localDescription?.toJSON ? pc.localDescription.toJSON() : pc.localDescription;
                     sendSig({
                         type: "OFFER",
                         dst: targetPeer,
                         payload: {
-                            sdp: pc.localDescription,
+                            sdp: offerSdp,
                             connectionId: connId,
                             type: "data",
+                            label: "discordp2p",
                             serialization: "binary",
-                            reliable: true
+                            reliable: true,
+                            browser: "Chrome"
                         }
                     });
                 } else if (msg.type === "ANSWER" && msg.payload?.sdp) {
                     await pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
+                    if (pendingCandidates.length) {
+                        const list = pendingCandidates.splice(0);
+                        for (const c of list) {
+                            await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => { /* ignore */ });
+                        }
+                    }
                 } else if (msg.type === "CANDIDATE" && msg.payload?.candidate) {
-                    await pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate)).catch(() => { /* ignore */ });
+                    if (pc.remoteDescription) {
+                        await pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate)).catch(() => { /* ignore */ });
+                    } else if (pendingCandidates.length < 64) {
+                        pendingCandidates.push(msg.payload.candidate);
+                    }
+                } else if (msg.type === "ERROR" || msg.type === "EXPIRE" || msg.type === "LEAVE") {
+                    clearTimeout(timeout);
+                    fail(new Error(msg.payload?.msg || "El remitente no está conectado o cerró Discord."));
                 }
             } catch {
                 // ignore malformed message

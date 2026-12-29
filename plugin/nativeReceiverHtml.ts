@@ -163,15 +163,13 @@ export const P2P_RECEIVER_HTML = `<!doctype html>
     wsUrl.searchParams.set("token", wsToken);
   }
 
-  const pc = new RTCPeerConnection({
-    iceServers: [
-      { urls: "stun:stun.cloudflare.com:3478" },
-      { urls: "stun:stun.l.google.com:19302" }
-    ]
-  });
-  const dc = pc.createDataChannel("discordp2p", { ordered: true });
-  dc.binaryType = "arraybuffer";
-
+  let pc = null;
+  let dc = null;
+  let ws = null;
+  let negTimer = null;
+  let pendingCandidates = [];
+  let connected = false;
+  let failed = false;
   let fileMeta = { filename: fallbackName, size: fallbackSize, mimeType: "application/octet-stream" };
   let writable = null;
   let chunks = [];
@@ -179,104 +177,200 @@ export const P2P_RECEIVER_HTML = `<!doctype html>
   let startedAt = 0;
   let writeQueue = Promise.resolve();
 
-  const ws = new WebSocket(wsUrl.toString());
-  const sendSig = obj => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(obj));
-
-  pc.onicecandidate = ev => {
-    if (ev.candidate) {
-      sendSig({
-        type: "CANDIDATE",
-        dst: targetPeer,
-        payload: { candidate: ev.candidate, connectionId: connId, type: "data" }
-      });
-    }
+  const clearNegTimer = () => {
+    if (negTimer) { clearTimeout(negTimer); negTimer = null; }
   };
 
-  ws.onmessage = async ev => {
-    const msg = JSON.parse(ev.data);
-    if (msg.type === "OPEN") {
-      elStatus.textContent = "Negociando conexión P2P con el remitente...";
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendSig({
-        type: "OFFER",
-        dst: targetPeer,
-        payload: { sdp: pc.localDescription, connectionId: connId, type: "data", serialization: "binary", reliable: true }
-      });
-    } else if (msg.type === "ANSWER" && msg.payload?.sdp) {
-      await pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
-    } else if (msg.type === "CANDIDATE" && msg.payload?.candidate) {
-      await pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate)).catch(() => {});
-    }
+  const cleanupConn = () => {
+    clearNegTimer();
+    try { if (dc) dc.close(); } catch {}
+    try { if (pc) pc.close(); } catch {}
+    try { if (ws) ws.close(); } catch {}
+    dc = null;
+    pc = null;
+    ws = null;
+    pendingCandidates = [];
   };
 
-  ws.onerror = () => {
+  const showConnError = msg => {
+    if (failed) return;
+    failed = true;
+    cleanupConn();
     elStatus.className = "status err";
-    elStatus.textContent = "No se pudo conectar al servidor de señalización.";
+    elStatus.textContent = msg;
+    btn.disabled = false;
+    btn.textContent = "Reintentar conexión";
   };
 
-  dc.onopen = () => {
-    elStatus.textContent = "Verificando enlace...";
-    dc.send(JSON.stringify({ type: "AUTH", token }));
-  };
+  const startNegotiation = () => {
+    cleanupConn();
+    failed = false;
+    connected = false;
+    btn.disabled = true;
+    btn.textContent = "Conectando...";
+    elStatus.className = "status";
+    elStatus.textContent = "Conectando al servidor de señalización...";
 
-  dc.onmessage = ev => {
-    if (typeof ev.data === "string") {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === "ERROR") {
-        elStatus.className = "status err";
-        elStatus.textContent = msg.message || "Error del remitente.";
-        btn.disabled = true;
-        btn.textContent = "No disponible";
-      } else if (msg.type === "META") {
-        fileMeta = msg;
-        elName.textContent = msg.filename;
-        elSize.textContent = \`Tamaño: \${fmtBytes(msg.size)}\`;
-        elStatus.className = "status ok";
-        elStatus.textContent = "Listo para descargar directamente desde el remitente.";
-        btn.disabled = false;
-        btn.textContent = "Descargar archivo";
-      } else if (msg.type === "EOF") {
-        writeQueue = writeQueue.then(async () => {
-          if (writable) {
-            await writable.close();
-          } else {
-            const blob = new Blob(chunks, { type: fileMeta.mimeType || "application/octet-stream" });
-            const a = document.createElement("a");
-            a.href = URL.createObjectURL(blob);
-            a.download = fileMeta.filename;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-            chunks = [];
-          }
-          elBar.style.width = "100%";
-          elPct.textContent = "100%";
-          elStatus.className = "status ok";
-          elStatus.textContent = "Descarga completada.";
-          btn.disabled = true;
-          btn.textContent = "Completado";
+    const connId = \`dc_\${randId(10)}\`;
+    pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:stun.cloudflare.com:3478" },
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" }
+      ]
+    });
+    dc = pc.createDataChannel("discordp2p", { ordered: true });
+    dc.binaryType = "arraybuffer";
+
+    ws = new WebSocket(wsUrl.toString());
+    const sendSig = obj => ws && ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(obj));
+
+    negTimer = setTimeout(() => {
+      if (!connected) {
+        showConnError("Sin respuesta del remitente. Verifica que Discord siga abierto y que el firewall permita P2P.");
+      }
+    }, 15000);
+
+    pc.onicecandidate = ev => {
+      if (ev.candidate) {
+        sendSig({
+          type: "CANDIDATE",
+          dst: targetPeer,
+          payload: { candidate: ev.candidate, connectionId: connId, type: "data" }
         });
       }
-      return;
-    }
+    };
 
-    const buf = ev.data;
-    received += buf.byteLength;
-    const total = fileMeta.size || 1;
-    const pct = Math.min(100, (received / total) * 100);
-    elBar.style.width = \`\${pct.toFixed(1)}%\`;
-    elPct.textContent = \`\${pct.toFixed(1)}% (\${fmtBytes(received)} / \${fmtBytes(total)})\`;
-    const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
-    elSpeed.textContent = \`\${fmtBytes(received / elapsed)}/s\`;
+    pc.oniceconnectionstatechange = () => {
+      if (!pc) return;
+      if (pc.iceConnectionState === "failed") {
+        showConnError("Conexión P2P bloqueada por NAT o firewall. Usa Túnel Cloudflare o Gofile.");
+      }
+    };
 
-    if (writable) {
-      writeQueue = writeQueue.then(() => writable.write(buf));
-    } else {
-      chunks.push(buf);
-    }
+    pc.onconnectionstatechange = () => {
+      if (!pc) return;
+      if (pc.connectionState === "failed") {
+        showConnError("No se pudo establecer el enlace directo P2P con el remitente.");
+      }
+    };
+
+    ws.onmessage = async ev => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === "OPEN") {
+        elStatus.textContent = "Negociando conexión P2P con el remitente...";
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const offerSdp = pc.localDescription && pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription;
+        sendSig({
+          type: "OFFER",
+          dst: targetPeer,
+          payload: {
+            sdp: offerSdp,
+            connectionId: connId,
+            type: "data",
+            label: "discordp2p",
+            serialization: "binary",
+            reliable: true,
+            browser: "Chrome"
+          }
+        });
+      } else if (msg.type === "ANSWER" && msg.payload?.sdp) {
+        await pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
+        if (pendingCandidates.length) {
+          const list = pendingCandidates.splice(0);
+          for (const c of list) {
+            await pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+          }
+        }
+      } else if (msg.type === "CANDIDATE" && msg.payload?.candidate) {
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate)).catch(() => {});
+        } else if (pendingCandidates.length < 64) {
+          pendingCandidates.push(msg.payload.candidate);
+        }
+      } else if (msg.type === "ERROR" || msg.type === "EXPIRE" || msg.type === "LEAVE") {
+        showConnError(msg.payload?.msg || "El remitente no está conectado o cerró Discord.");
+      }
+    };
+
+    ws.onerror = () => {
+      showConnError("No se pudo conectar al servidor de señalización.");
+    };
+
+    ws.onclose = () => {
+      if (!connected && !failed) {
+        showConnError("Se cerró la conexión con el servidor de señalización.");
+      }
+    };
+
+    dc.onopen = () => {
+      connected = true;
+      clearNegTimer();
+      elStatus.textContent = "Verificando enlace...";
+      dc.send(JSON.stringify({ type: "AUTH", token }));
+    };
+
+    dc.onmessage = ev => {
+      if (typeof ev.data === "string") {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "ERROR") {
+          showConnError(msg.message || "Error del remitente.");
+        } else if (msg.type === "META") {
+          fileMeta = msg;
+          elName.textContent = msg.filename;
+          elSize.textContent = \`Tamaño: \${fmtBytes(msg.size)}\`;
+          elStatus.className = "status ok";
+          elStatus.textContent = "Listo para descargar directamente desde el remitente.";
+          btn.disabled = false;
+          btn.textContent = "Descargar archivo";
+        } else if (msg.type === "EOF") {
+          writeQueue = writeQueue.then(async () => {
+            if (writable) {
+              await writable.close();
+            } else {
+              const blob = new Blob(chunks, { type: fileMeta.mimeType || "application/octet-stream" });
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = fileMeta.filename;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+              chunks = [];
+            }
+            elBar.style.width = "100%";
+            elPct.textContent = "100%";
+            elStatus.className = "status ok";
+            elStatus.textContent = "Descarga completada.";
+            btn.disabled = true;
+            btn.textContent = "Completado";
+          });
+        }
+        return;
+      }
+
+      const buf = ev.data;
+      received += buf.byteLength;
+      const total = fileMeta.size || 1;
+      const pct = Math.min(100, (received / total) * 100);
+      elBar.style.width = \`\${pct.toFixed(1)}%\`;
+      elPct.textContent = \`\${pct.toFixed(1)}% (\${fmtBytes(received)} / \${fmtBytes(total)})\`;
+      const elapsed = Math.max(0.2, (Date.now() - startedAt) / 1000);
+      elSpeed.textContent = \`\${fmtBytes(received / elapsed)}/s\`;
+
+      if (writable) {
+        writeQueue = writeQueue.then(() => writable.write(buf));
+      } else {
+        chunks.push(buf);
+      }
+    };
   };
 
   btn.onclick = async () => {
+    if (failed || !connected) {
+      startNegotiation();
+      return;
+    }
     btn.disabled = true;
     btn.textContent = "Descargando...";
     elStatus.className = "status";
@@ -302,6 +396,8 @@ export const P2P_RECEIVER_HTML = `<!doctype html>
 
     dc.send(JSON.stringify({ type: "START", offset: 0 }));
   };
+
+  startNegotiation();
 })();
 </script>
 </body>

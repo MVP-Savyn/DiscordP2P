@@ -38,6 +38,7 @@ import {
     inspectZipDetailed,
     openZipEntryStream,
     scanDirectoryForZip,
+    scanFilesForZip,
     type ZipArchiveSummary,
     type ZipDetailedArchive
 } from "./nativeZip";
@@ -343,7 +344,7 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
     const encodedName = encodeURIComponent(activeShare.filename).replace(/['()]/g, escape).replace(/\*/g, "%2A");
     const asciiFallback = activeShare.filename.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "'");
     const rawMime = activeShare.mimeType || inferMimeType(activeShare.filename);
-    const isFolderZip = Boolean(activeShare.folderPath || activeShare.webFolderEntries?.length);
+    const isFolderZip = Boolean(activeShare.folderPath || activeShare.filePaths?.length || activeShare.webFolderEntries?.length);
     const isPreviewInline = parsedUrl.searchParams.get("inline") === "1"
         && /^(video|audio|image|text)\//i.test(rawMime);
     const isPdfInline = parsedUrl.searchParams.get("inline") === "1" && rawMime === "application/pdf";
@@ -375,6 +376,16 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
             } catch {
                 res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
                 res.end("La carpeta original ya no existe en el disco del emisor.");
+                return;
+            }
+        } else if (activeShare.filePaths?.length) {
+            try {
+                const plan = await scanFilesForZip(activeShare.filePaths);
+                zipEntries = plan.entries;
+                activeShare.size = plan.totalZipBytes;
+            } catch {
+                res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+                res.end("Los archivos originales ya no existen en el disco del emisor.");
                 return;
             }
         } else {
@@ -675,6 +686,24 @@ async function resolveEntryShareView(
         }
     }
 
+    if (share.filePaths?.length) {
+        const plan = await scanFilesForZip(share.filePaths).catch(() => null);
+        const match = plan?.entries.find(e => e.relPath === relPath && e.absPath);
+        if (!match?.absPath) return null;
+        return {
+            ...share,
+            id: `${share.id}::${relPath}`,
+            filename: fileName,
+            size: match.size,
+            mimeType: inferMimeType(fileName),
+            filePath: match.absPath,
+            folderPath: undefined,
+            filePaths: undefined,
+            webFolderEntries: undefined,
+            entryRelPath: relPath
+        };
+    }
+
     if (share.webFolderEntries?.length) {
         const entry = share.webFolderEntries.find(e => e.relPath === relPath);
         if (!entry) return null;
@@ -752,7 +781,7 @@ async function handleWatchRoute(req: http.IncomingMessage, res: http.ServerRespo
         token: activeShare.token,
         filename: targetShare.filename,
         size: targetShare.size,
-        viewerKind: classifyViewerKind(targetShare.filename, Boolean(targetShare.folderPath || targetShare.webFolderEntries?.length))
+        viewerKind: classifyViewerKind(targetShare.filename, Boolean(targetShare.folderPath || targetShare.filePaths?.length || targetShare.webFolderEntries?.length))
     });
     res.writeHead(200, {
         "Content-Type": "text/html; charset=utf-8",
@@ -907,6 +936,20 @@ async function getOrBuildZipManifest(share: ShareRecord): Promise<ZipArchiveSumm
     let summary: ZipArchiveSummary | null = null;
     if (share.folderPath) {
         const plan = await scanDirectoryForZip(share.folderPath).catch(() => null);
+        if (plan) {
+            summary = {
+                totalFiles: plan.fileCount,
+                totalUncompressed: plan.totalRawBytes,
+                entries: plan.entries.slice(0, 5000).map(e => ({
+                    path: e.relPath,
+                    size: e.size,
+                    compressedSize: e.size,
+                    isDir: false
+                }))
+            };
+        }
+    } else if (share.filePaths?.length) {
+        const plan = await scanFilesForZip(share.filePaths).catch(() => null);
         if (plan) {
             summary = {
                 totalFiles: plan.fileCount,
@@ -1159,7 +1202,7 @@ async function handleMediaApiRoute(req: http.IncomingMessage, res: http.ServerRe
 
         const viewerKind = classifyViewerKind(
             targetShare.filename,
-            Boolean(targetShare.folderPath || targetShare.webFolderEntries?.length)
+            Boolean(targetShare.folderPath || targetShare.filePaths?.length || targetShare.webFolderEntries?.length)
         );
         if (viewerKind !== "video" && viewerKind !== "audio") {
             res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -1702,6 +1745,49 @@ async function handleDownloadEntryRoute(req: http.IncomingMessage, res: http.Ser
         return;
     }
 
+    if (activeShare.filePaths?.length) {
+        const plan = await scanFilesForZip(activeShare.filePaths).catch(() => null);
+        const match = plan?.entries.find(e => e.relPath === relPath && e.absPath);
+        if (!match?.absPath) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Archivo no encontrado.");
+            return;
+        }
+        const absPath = match.absPath;
+        const totalSize = match.size;
+        if (totalSize === 0) {
+            res.writeHead(200, { ...baseHeaders, "Accept-Ranges": "bytes", "Content-Length": 0 });
+            res.end();
+            return;
+        }
+        const range = parseByteRange(req.headers.range, totalSize);
+        if (range.invalid) {
+            res.writeHead(416, { "Content-Range": `bytes */${totalSize}` });
+            res.end();
+            return;
+        }
+        const headers: Record<string, string | number> = {
+            ...baseHeaders,
+            "Accept-Ranges": "bytes",
+            "Content-Length": range.end - range.start + 1
+        };
+        if (range.partial) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${totalSize}`;
+        res.writeHead(range.partial ? 206 : 200, headers);
+        if (req.method === "HEAD") { res.end(); return; }
+
+        activeShare.activeDownloaders++;
+        let done = false;
+        const finishOnce = () => { if (!done) { done = true; onEntryDone(); } };
+        res.socket?.setNoDelay(true);
+        const stream = fs.createReadStream(absPath, { start: range.start, end: range.end, highWaterMark: 256 * 1024 });
+        stream.on("data", c => { activeShare.bytesServed += c.length; });
+        stream.on("error", () => { finishOnce(); if (!res.headersSent) res.writeHead(500); res.destroy(); });
+        res.on("close", () => { stream.destroy(); finishOnce(); });
+        stream.on("end", finishOnce);
+        stream.pipe(res);
+        return;
+    }
+
     if (activeShare.webFolderEntries?.length) {
         const entry = activeShare.webFolderEntries.find(e => e.relPath === relPath);
         if (!entry) {
@@ -1917,6 +2003,20 @@ async function handleDownloadSelectiveZipRoute(req: http.IncomingMessage, res: h
             return;
         }
         zipResult = createZipArchiveStream(filtered, undefined, n => { activeShare.bytesServed += n; });
+    } else if (activeShare.filePaths?.length) {
+        const plan = await scanFilesForZip(activeShare.filePaths).catch(() => null);
+        if (!plan) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Archivos no disponibles.");
+            return;
+        }
+        const filtered = plan.entries.filter(e => selectedSet.has(e.relPath));
+        if (filtered.length === 0) {
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "text/plain; charset=utf-8" });
+            res.end("Ningún archivo seleccionado coincide.");
+            return;
+        }
+        zipResult = createZipArchiveStream(filtered, undefined, n => { activeShare.bytesServed += n; });
     } else if (activeShare.webFolderEntries?.length) {
         const filtered = activeShare.webFolderEntries.filter(e => selectedSet.has(e.relPath));
         if (filtered.length === 0) {
@@ -1990,7 +2090,11 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
         const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
 
         if (parsed.pathname === "/health") {
-            res.writeHead(200, { "Content-Type": "application/json" });
+            res.writeHead(200, {
+                "Content-Type": "application/json",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-store"
+            });
             res.end(JSON.stringify({ ok: true }));
             return;
         }
@@ -2066,12 +2170,17 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
             const m = /^\/stats\/([A-Za-z0-9_-]{12,64})$/.exec(parsed.pathname);
             const share = m ? sharesByToken.get(m[1]) : undefined;
             if (!share || share.status !== "active") {
-                res.writeHead(404, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: "Not found" }));
+                res.writeHead(404, {
+                    "Content-Type": "application/json",
+                    "Access-Control-Allow-Origin": "*",
+                    "Cache-Control": "no-store"
+                });
+                res.end(JSON.stringify({ error: "Not found", revoked: true }));
                 return;
             }
             res.writeHead(200, {
                 "Content-Type": "application/json; charset=utf-8",
+                "Access-Control-Allow-Origin": "*",
                 "Cache-Control": "no-store",
                 "X-Content-Type-Options": "nosniff"
             });
@@ -2180,8 +2289,10 @@ export async function installCloudflared(): Promise<string> {
 
 export async function getTunnelState(): Promise<TunnelState> {
     const cfPath = await findCloudflaredPath();
+    const isRunning = Boolean(tunnelProcess && !tunnelProcess.killed && tunnelPublicUrl);
     return {
-        running: Boolean(tunnelProcess && !tunnelProcess.killed && tunnelPublicUrl),
+        running: isRunning,
+        verified: Boolean(isRunning && tunnelVerifiedUrl === tunnelPublicUrl),
         mode: tunnelMode,
         publicUrl: tunnelPublicUrl,
         localPort,
@@ -2227,7 +2338,15 @@ export async function startTunnel(options: {
     if (tunnelProcess && !tunnelProcess.killed && tunnelPublicUrl && tunnelMode === options.mode) {
         if (tunnelVerifiedUrl !== tunnelPublicUrl) {
             const ok = await waitForUrlReady(`${tunnelPublicUrl}/health`, 25000);
-            if (ok) tunnelVerifiedUrl = tunnelPublicUrl;
+            if (ok) {
+                tunnelVerifiedUrl = tunnelPublicUrl;
+            } else {
+                const modeFailed = options.mode;
+                await stopTunnel();
+                tunnelLastError = modeFailed === "quick"
+                    ? "Cloudflare Quick Tunnel no publicó DNS (NXDOMAIN). Reintenta o usa WebRTC / Gofile."
+                    : "El dominio del Named Tunnel no respondió en /health.";
+            }
         }
         return getTunnelState();
     }
@@ -2369,6 +2488,12 @@ export async function startTunnel(options: {
             const ok = await waitForUrlReady(`${tunnelPublicUrl}/health`, 25000);
             if (ok) {
                 tunnelVerifiedUrl = tunnelPublicUrl;
+            } else {
+                const modeFailed = options.mode;
+                await stopTunnel();
+                tunnelLastError = modeFailed === "quick"
+                    ? "Cloudflare Quick Tunnel no publicó DNS (NXDOMAIN). Reintenta o usa WebRTC / Gofile."
+                    : "El dominio del Named Tunnel no respondió en /health.";
             }
         }
         tunnelStarting = false;
@@ -2385,56 +2510,101 @@ export async function startTunnel(options: {
     }
 }
 
-async function waitForDnsViaDoh(hostname: string, maxWaitMs = 12000): Promise<void> {
-    if (!hostname || hostname === "127.0.0.1" || hostname === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
-        return;
+type DohQueryResult =
+    | { status: "ready"; ip: string; }
+    | { status: "pending"; }
+    | { status: "net_error"; };
+
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function queryDohJson(url: string): Promise<DohQueryResult> {
+    return new Promise<DohQueryResult>(resolve => {
+        const req = https.get(
+            url,
+            {
+                timeout: 2800,
+                headers: { Accept: "application/dns-json" }
+            },
+            res => {
+                const chunks: Buffer[] = [];
+                res.on("data", (c: Buffer) => chunks.push(c));
+                res.on("end", () => {
+                    if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+                        resolve({ status: "net_error" });
+                        return;
+                    }
+                    try {
+                        const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                        if (data?.Status === 0 && Array.isArray(data?.Answer)) {
+                            const aRec = data.Answer.find(
+                                (r: any) => r?.type === 1 && typeof r?.data === "string" && IPV4_RE.test(r.data)
+                            );
+                            if (aRec?.data) {
+                                resolve({ status: "ready", ip: aRec.data });
+                                return;
+                            }
+                        }
+                        resolve({ status: "pending" });
+                    } catch {
+                        resolve({ status: "net_error" });
+                    }
+                });
+            }
+        );
+        req.on("error", () => resolve({ status: "net_error" }));
+        req.on("timeout", () => {
+            req.destroy();
+            resolve({ status: "net_error" });
+        });
+    });
+}
+
+async function waitForDnsViaDoh(hostname: string, maxWaitMs = 14000): Promise<string | null> {
+    if (!hostname || hostname === "127.0.0.1" || hostname === "localhost" || IPV4_RE.test(hostname)) {
+        return null;
     }
 
     const deadline = Date.now() + maxWaitMs;
+    const encoded = encodeURIComponent(hostname);
+    const primaryUrl = `https://dns.google/resolve?name=${encoded}&type=A`;
+    const fallbackUrl = `https://1.1.1.1/dns-query?name=${encoded}&type=A`;
+
+    // Initial delay so cloudflared has time to publish the A record before querying
+    // (prevents caching a negative NXDOMAIN on recursive resolvers).
+    const initialDelay = Math.min(1500, Math.max(0, deadline - Date.now() - 1000));
+    if (initialDelay > 0) {
+        await new Promise(r => setTimeout(r, initialDelay));
+    }
+
+    let googleNetErrors = 0;
     let consecutiveNetErrors = 0;
 
     while (Date.now() < deadline) {
-        const result = await new Promise<"ready" | "pending" | "net_error">(resolve => {
-            const req = https.get(
-                `https://1.1.1.1/dns-query?name=${encodeURIComponent(hostname)}&type=A`,
-                {
-                    timeout: 2200,
-                    headers: { Accept: "application/dns-json" }
-                },
-                res => {
-                    const chunks: Buffer[] = [];
-                    res.on("data", (c: Buffer) => chunks.push(c));
-                    res.on("end", () => {
-                        try {
-                            const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-                            if (data?.Status === 0 && Array.isArray(data?.Answer) && data.Answer.length > 0) {
-                                resolve("ready");
-                                return;
-                            }
-                            resolve("pending");
-                        } catch {
-                            resolve("net_error");
-                        }
-                    });
-                }
-            );
-            req.on("error", () => resolve("net_error"));
-            req.on("timeout", () => {
-                req.destroy();
-                resolve("net_error");
-            });
-        });
+        let result: DohQueryResult;
+        if (googleNetErrors < 2) {
+            result = await queryDohJson(primaryUrl);
+            if (result.status === "net_error") {
+                googleNetErrors++;
+                result = await queryDohJson(fallbackUrl);
+            }
+        } else {
+            result = await queryDohJson(fallbackUrl);
+        }
 
-        if (result === "ready") return;
-        if (result === "net_error") {
+        if (result.status === "ready") return result.ip;
+        if (result.status === "net_error") {
             consecutiveNetErrors++;
-            if (consecutiveNetErrors >= 2) return;
+            if (consecutiveNetErrors >= 2) return null;
         } else {
             consecutiveNetErrors = 0;
         }
 
-        await new Promise(r => setTimeout(r, 400));
+        const waitMs = Math.min(900, Math.max(0, deadline - Date.now()));
+        if (waitMs <= 0) break;
+        await new Promise(r => setTimeout(r, waitMs));
     }
+
+    return null;
 }
 
 export async function waitForUrlReady(targetUrl: string, maxWaitMs = 25000): Promise<boolean> {
@@ -2449,9 +2619,11 @@ export async function waitForUrlReady(targetUrl: string, maxWaitMs = 25000): Pro
     const isHttps = parsed.protocol === "https:";
     const isLocalHost = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
 
-    // Wait for global DNS via Cloudflare DoH first so Windows doesn't cache a negative NXDOMAIN
+    // Resolve via independent DoH (dns.google, fallback 1.1.1.1) and pin TCP to the returned IP
+    // with normal TLS SNI to avoid local NXDOMAIN negative cache.
+    let pinnedIp: string | null = null;
     if (isHttps && !isLocalHost && (!tunnelVerifiedUrl || !targetUrl.startsWith(tunnelVerifiedUrl))) {
-        await waitForDnsViaDoh(parsed.hostname, Math.min(12000, Math.floor(maxWaitMs * 0.55)));
+        pinnedIp = await waitForDnsViaDoh(parsed.hostname, Math.min(14000, Math.floor(maxWaitMs * 0.6)));
     }
 
     const transport = isHttps ? https : http;
@@ -2459,22 +2631,38 @@ export async function waitForUrlReady(targetUrl: string, maxWaitMs = 25000): Pro
     while (Date.now() < deadline) {
         const remaining = Math.max(800, Math.min(3000, deadline - Date.now()));
         const ok = await new Promise<boolean>(resolve => {
-            const req = transport.request(
-                parsed,
-                {
-                    method: "HEAD",
-                    timeout: remaining,
-                    headers: {
-                        "User-Agent": "Mozilla/5.0 DiscordP2P-ReadyCheck",
-                        "Cache-Control": "no-cache"
-                    }
-                },
-                res => {
-                    res.resume();
-                    const code = res.statusCode ?? 0;
-                    resolve(code >= 200 && code < 400);
+            const reqOpts: https.RequestOptions = {
+                protocol: parsed.protocol,
+                hostname: parsed.hostname,
+                port: parsed.port || undefined,
+                path: parsed.pathname + parsed.search,
+                method: "HEAD",
+                timeout: remaining,
+                headers: {
+                    "User-Agent": "Mozilla/5.0 DiscordP2P-ReadyCheck",
+                    "Cache-Control": "no-cache"
                 }
-            );
+            };
+            if (isHttps) {
+                reqOpts.servername = parsed.hostname;
+            }
+            if (pinnedIp) {
+                const ip = pinnedIp;
+                reqOpts.family = 4;
+                reqOpts.lookup = (_hostname, opts, cb) => {
+                    if (opts && typeof opts === "object" && (opts as { all?: boolean; }).all) {
+                        cb(null, [{ address: ip, family: 4 }] as any);
+                    } else {
+                        cb(null, ip, 4);
+                    }
+                };
+            }
+
+            const req = transport.request(reqOpts, res => {
+                res.resume();
+                const code = res.statusCode ?? 0;
+                resolve(code >= 200 && code < 400);
+            });
             req.on("error", () => resolve(false));
             req.on("timeout", () => {
                 req.destroy();
@@ -2506,7 +2694,7 @@ function refreshCloudflareShareUrls() {
     if (!tunnelPublicUrl) return;
     for (const share of sharesById.values()) {
         if (share.provider === "cloudflare" && share.status !== "revoked") {
-            const isFolderZip = Boolean(share.folderPath || share.webFolderEntries?.length);
+            const isFolderZip = Boolean(share.folderPath || share.filePaths?.length || share.webFolderEntries?.length);
             share.url = buildCloudflareShareUrl(tunnelPublicUrl, share.token, share.filename, isFolderZip);
         }
     }
@@ -2517,7 +2705,7 @@ function saveSharesMeta() {
     try {
         // Never persist ephemeral Cloudflare Quick Tunnel shares across restarts so old links die automatically
         const persistable = Array.from(sharesById.values())
-            .filter(s => Boolean(s.filePath) && s.status !== "revoked" && s.provider !== "cloudflare")
+            .filter(s => Boolean(s.filePath || s.filePaths?.length) && s.status !== "revoked" && s.provider !== "cloudflare")
             .map(s => ({ ...s, activeDownloaders: 0 }));
         fs.writeFileSync(SHARES_META_FILE(), JSON.stringify(persistable, null, 2), "utf8");
     } catch {
@@ -2532,7 +2720,9 @@ export function loadPersistedShares(): ShareRecord[] {
         const raw = JSON.parse(fs.readFileSync(file, "utf8")) as ShareRecord[];
         for (const item of raw) {
             if (item.provider === "cloudflare") continue;
-            if (item.filePath && fs.existsSync(item.filePath)) {
+            const hasDiskFile = Boolean(item.filePath && fs.existsSync(item.filePath));
+            const hasDiskFiles = Boolean(item.filePaths?.length && item.filePaths.some(p => fs.existsSync(p)));
+            if (hasDiskFile || hasDiskFiles) {
                 item.activeDownloaders = 0;
                 item.hasPin = Boolean(item.pin);
                 sharesById.set(item.id, item);
@@ -2554,6 +2744,7 @@ export function registerShare(input: {
     lastModified?: number;
     filePath?: string;
     folderPath?: string;
+    filePaths?: string[];
     fileCount?: number;
     sampleFiles?: string[];
     webFolderEntries?: WebFolderEntryMeta[];
@@ -2562,10 +2753,12 @@ export function registerShare(input: {
     expiresAt?: number;
     pin?: string;
     maxDownloads?: number;
+    cloudDeleteToken?: string;
+    cloudContentId?: string;
 }): ShareRecord {
     const id = input.id ?? generateToken(10);
     const token = input.token ?? generateToken(18);
-    const isFolderZip = Boolean(input.folderPath || input.webFolderEntries?.length);
+    const isFolderZip = Boolean(input.folderPath || input.filePaths?.length || input.webFolderEntries?.length);
     const url = input.provider === "cloudflare" && tunnelPublicUrl
         ? buildCloudflareShareUrl(tunnelPublicUrl, token, input.filename, isFolderZip)
         : input.url;
@@ -2582,10 +2775,11 @@ export function registerShare(input: {
         lastModified: input.lastModified,
         filePath: input.filePath,
         folderPath: input.folderPath,
+        filePaths: input.filePaths,
         fileCount: input.fileCount,
         sampleFiles: input.sampleFiles,
         webFolderEntries: input.webFolderEntries,
-        hasRendererHandle: !input.filePath && !input.folderPath,
+        hasRendererHandle: !input.filePath && !input.folderPath && !input.filePaths?.length,
         provider: input.provider,
         url,
         createdAt: Date.now(),
@@ -2596,6 +2790,8 @@ export function registerShare(input: {
         bytesServed: 0,
         downloadsCount: 0,
         activeDownloaders: 0,
+        cloudDeleteToken: input.cloudDeleteToken,
+        cloudContentId: input.cloudContentId,
         status: "active"
     };
 
@@ -2610,7 +2806,7 @@ export function registerShare(input: {
         }
         void fetchOpenSubtitlesForShare(record).catch(() => { /* optional warmup */ });
     }
-    if (record.folderPath || record.webFolderEntries?.length || ZIP_EXT_RE.test(record.filename)) {
+    if (record.folderPath || record.filePaths?.length || record.webFolderEntries?.length || ZIP_EXT_RE.test(record.filename)) {
         void getOrBuildZipManifest(record).catch(() => { /* optional manifest pre-build */ });
     }
     return { ...record, pin: undefined };
@@ -2628,7 +2824,12 @@ export function getAllShares(): ShareRecord[] {
         }
     }
     return Array.from(sharesById.values())
-        .map(s => ({ ...s, hasPin: Boolean(s.pin), pin: undefined }))
+        .map(s => ({
+            ...s,
+            hasPin: Boolean(s.pin),
+            pin: undefined,
+            viewersCount: s.status === "active" ? getShareViewerCount(s.token) : 0
+        }))
         .sort((a, b) => b.createdAt - a.createdAt);
 }
 
@@ -2681,7 +2882,7 @@ export function regenerateShareToken(id: string): ShareRecord | null {
     share.token = generateToken(18);
     sharesByToken.set(share.token, share);
     if (share.provider === "cloudflare" && tunnelPublicUrl) {
-        const isFolderZip = Boolean(share.folderPath || share.webFolderEntries?.length);
+        const isFolderZip = Boolean(share.folderPath || share.filePaths?.length || share.webFolderEntries?.length);
         share.url = buildCloudflareShareUrl(tunnelPublicUrl, share.token, share.filename, isFolderZip);
     }
     saveSharesMeta();

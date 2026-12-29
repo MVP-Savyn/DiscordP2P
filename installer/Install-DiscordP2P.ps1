@@ -329,7 +329,7 @@ function Invoke-OfficialVencordFlow {
     $vcUrl = "https://github.com/Vencord/Installer/releases/latest/download/VencordInstaller.exe"
     try {
         $wc = New-Object System.Net.WebClient
-        $wc.Headers.Add("User-Agent", "DiscordP2P-Installer/2.7.0")
+        $wc.Headers.Add("User-Agent", "DiscordP2P-Installer/2.8.0")
         $wc.DownloadFile($vcUrl, $vcExe)
         if (-not (Test-Path $vcExe -PathType Leaf) -or (Get-Item $vcExe).Length -lt 100000) {
             throw "Descarga incompleta de VencordInstaller.exe."

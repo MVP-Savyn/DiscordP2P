@@ -31,7 +31,9 @@ export const WATCH_PLAYER_JS = `(() => {
   const OSUBS_URL = withAuth(withEntry("/osubs/" + encodedToken));
   const PREVIEW_BASE = "/preview/" + encodedToken;
   const STREAM_BASE = "/stream/" + encodedToken;
+  const HLS_BASE = "/hls/" + encodedToken;
   const ROOM_URL = "/room/" + encodedToken;
+  const ROOM_EVENTS_URL = "/room/" + encodedToken + "/events";
   const STATS_URL = "/stats/" + encodedToken;
   const M3U_URL = withAuth("/m3u/" + encodedToken + "/" + encodedName + ".m3u");
   const RPC_BRIDGE_URL = "http://127.0.0.1:6489/rpc";
@@ -106,11 +108,17 @@ export const WATCH_PLAYER_JS = `(() => {
   const qualityBtn = document.getElementById("qualityBtn");
   const subBtn = document.getElementById("subBtn");
   const partyBtn = document.getElementById("partyBtn");
+  const lockCtrlBtn = document.getElementById("lockCtrlBtn");
+  const posterBackdrop = document.getElementById("posterBackdrop");
+  const posterBg = document.getElementById("posterBg");
+  const posterImg = document.getElementById("posterImg");
+  const posterMeta = document.getElementById("posterMeta");
   const viewerCountEl = document.getElementById("viewerCount");
   const statsBtn = document.getElementById("statsBtn");
   const aspectBtn = document.getElementById("aspectBtn");
   const nativeBtn = document.getElementById("nativeBtn");
   const pipBtn = document.getElementById("pipBtn");
+  const mobileMoreBtn = document.getElementById("mobileMoreBtn");
   const fsBtn = document.getElementById("fsBtn");
   const syncBar = document.getElementById("syncBar");
   const syncPlayBtn = document.getElementById("syncPlayBtn");
@@ -137,6 +145,9 @@ export const WATCH_PLAYER_JS = `(() => {
   let totalDuration = 0;
   let streamOffset = 0;
   let useStreamEndpoint = IS_NON_NATIVE_CONTAINER;
+  let useHlsEndpoint = false;
+  let hlsInstance = null;
+  let hlsScriptPromise = null;
   let forceCompatH264 = false;
   let currentQuality = "orig";
   let hwDecodeActive = false;
@@ -176,6 +187,11 @@ export const WATCH_PLAYER_JS = `(() => {
   let desiredVolume = 0.5;
   let announcedLiveRoomId = "";
   let heartbeatTimer = null;
+  let roomEventSource = null;
+  let sseConnected = false;
+  let lastAckedBarrierId = 0;
+  let lockToggleBusy = false;
+  let prevViewerCanControl = null;
   let roomPollingStopped = false;
   let hasStartedPlayback = false;
   let rpcBridgeConnected = false;
@@ -274,8 +290,59 @@ export const WATCH_PLAYER_JS = `(() => {
     iconPause.style.display = paused ? "none" : "block";
     if (syncIconPlay) syncIconPlay.style.display = paused ? "block" : "none";
     if (syncIconPause) syncIconPause.style.display = paused ? "none" : "block";
+    try {
+      if ("mediaSession" in navigator) {
+        navigator.mediaSession.playbackState = paused ? "paused" : "playing";
+        if (typeof navigator.mediaSession.setPositionState === "function" && totalDuration > 0 && Number.isFinite(totalDuration)) {
+          const cur = Math.min(totalDuration, Math.max(0, currentAbsTime()));
+          navigator.mediaSession.setPositionState({
+            duration: totalDuration,
+            playbackRate: player.playbackRate || 1,
+            position: cur
+          });
+        }
+      }
+    } catch {}
     revealOsc();
   };
+
+  const setupMediaSession = () => {
+    if (!("mediaSession" in navigator)) return;
+    try {
+      if (typeof MediaMetadata !== "undefined") {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: FILENAME,
+          artist: "DiscordP2P",
+          artwork: [
+            { src: withAuth(PREVIEW_BASE + "?kind=cover"), sizes: "512x512", type: "image/jpeg" }
+          ]
+        });
+      }
+      const setH = (act, fn) => {
+        try { navigator.mediaSession.setActionHandler(act, fn); } catch {}
+      };
+      setH("play", () => {
+        if (player.paused) playBtn.click();
+      });
+      setH("pause", () => {
+        if (!player.paused) playBtn.click();
+      });
+      setH("seekbackward", details => {
+        const off = (details && Number.isFinite(details.seekOffset)) ? details.seekOffset : 10;
+        void seekTo(Math.max(0, currentAbsTime() - off));
+      });
+      setH("seekforward", details => {
+        const off = (details && Number.isFinite(details.seekOffset)) ? details.seekOffset : 10;
+        void seekTo(currentAbsTime() + off);
+      });
+      setH("seekto", details => {
+        if (details && Number.isFinite(details.seekTime)) {
+          void seekTo(details.seekTime);
+        }
+      });
+    } catch {}
+  };
+  setupMediaSession();
 
   const currentAbsTime = () => {
     const t = useStreamEndpoint ? streamOffset + (player.currentTime || 0) : (player.currentTime || 0);
@@ -653,7 +720,74 @@ export const WATCH_PLAYER_JS = `(() => {
     }
   };
 
-  const canControlRoom = () => !currentRoom || currentRoom.isHost || Boolean(currentRoom.allowAllControl);
+  const canControlRoom = () => {
+    if (!currentRoom) return true;
+    if (currentRoom.isHost || Boolean(currentRoom.allowAllControl)) return true;
+    return Array.isArray(currentRoom.privilegedViewerIds) && currentRoom.privilegedViewerIds.includes(VIEWER_ID);
+  };
+
+  const updateLockCtrlUI = () => {
+    if (!lockCtrlBtn) return;
+    if (!currentRoom) {
+      lockCtrlBtn.style.display = "none";
+      prevViewerCanControl = null;
+      return;
+    }
+    lockCtrlBtn.style.display = "inline-flex";
+    const allowAll = Boolean(currentRoom.allowAllControl);
+    const hasPriv = Array.isArray(currentRoom.privilegedViewerIds) && currentRoom.privilegedViewerIds.includes(VIEWER_ID);
+    const unlocked = currentRoom.isHost ? allowAll : (allowAll || hasPriv);
+
+    if (currentRoom.isHost) {
+      lockCtrlBtn.className = "icon-btn lock-ctrl-btn" + (allowAll ? " unlocked" : "");
+      lockCtrlBtn.title = allowAll
+        ? "Controles desbloqueados para todos (clic para bloquear)"
+        : "Solo anfitrión controla (clic para desbloquear a todos)";
+      lockCtrlBtn.innerHTML = allowAll
+        ? '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2Zm6-9h-1V6c0-2.76-2.24-5-5-5-2.28 0-4.27 1.54-4.84 3.75l1.94.5A3.002 3.002 0 0 1 15 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2Zm0 12H6V10h12v10Z"/></svg>'
+        : '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2Zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2Zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2Z"/></svg>';
+      prevViewerCanControl = null;
+    } else {
+      lockCtrlBtn.className = "viewer-lock-badge" + (unlocked ? " unlocked" : "");
+      const labelText = allowAll ? "Desbloqueado" : (hasPriv ? "Con control" : "Bloqueado");
+      lockCtrlBtn.textContent = labelText;
+      lockCtrlBtn.title = allowAll
+        ? "Controles desbloqueados para todos"
+        : (hasPriv ? "Tienes permiso individual de control" : "Solo el anfitrión puede controlar");
+      if (prevViewerCanControl !== null && prevViewerCanControl !== unlocked) {
+        showOsd(unlocked ? "Ahora tienes control de la reproducción" : "El anfitrión ha bloqueado tus controles", 2200);
+      }
+      prevViewerCanControl = unlocked;
+    }
+  };
+
+  if (lockCtrlBtn) {
+    lockCtrlBtn.addEventListener("pointerdown", e => {
+      if (!currentRoom) return;
+      e.stopPropagation();
+      e.preventDefault();
+      if (currentRoom.isHost) {
+        if (lockToggleBusy) return;
+        lockToggleBusy = true;
+        const nextAllow = !Boolean(currentRoom.allowAllControl);
+        currentRoom.allowAllControl = nextAllow;
+        updateLockCtrlUI();
+        showOsd(nextAllow ? "Controles desbloqueados para todos" : "Controles bloqueados (solo anfitrión)", 1800);
+        void roomAction("toggle_control", {
+          roomId: currentRoom.roomId,
+          allowAllControl: nextAllow
+        }).finally(() => {
+          lockToggleBusy = false;
+        });
+      } else {
+        const allowAll = Boolean(currentRoom.allowAllControl);
+        const hasPriv = Array.isArray(currentRoom.privilegedViewerIds) && currentRoom.privilegedViewerIds.includes(VIEWER_ID);
+        if (allowAll) showOsd("Controles desbloqueados: todos pueden controlar", 2000);
+        else if (hasPriv) showOsd("Tienes permiso individual para controlar la reproducción", 2000);
+        else showOsd("Controles bloqueados: solo el anfitrión puede controlar", 2000);
+      }
+    });
+  }
 
   const computeRoomTargetTime = (room, reqStartMs) => {
     const latencySec = room.paused ? 0 : Math.min(1.5, Math.max(0, Date.now() - reqStartMs) / 2000);
@@ -701,6 +835,226 @@ export const WATCH_PLAYER_JS = `(() => {
     } catch {}
   };
 
+  const p2pPeers = new Map();
+  const p2pCache = new Map();
+  const p2pCacheOrder = [];
+  const p2pPendingGets = new Map();
+  let p2pCacheBytes = 0;
+  let p2pBytesReceived = 0;
+  const P2P_MAX_CACHE_BYTES = 24 * 1024 * 1024;
+  const P2P_ICE_SERVERS = Array.isArray(window.DP2P_ICE_SERVERS)
+    ? window.DP2P_ICE_SERVERS
+    : [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }];
+
+  const ensureHlsLoaded = () => {
+    if (window.Hls) return Promise.resolve(true);
+    if (hlsScriptPromise) return hlsScriptPromise;
+    hlsScriptPromise = new Promise(resolve => {
+      const s = document.createElement("script");
+      s.src = "/hls.min.js";
+      s.async = true;
+      s.onload = () => resolve(Boolean(window.Hls));
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    });
+    return hlsScriptPromise;
+  };
+
+  const destroyHls = () => {
+    if (hlsInstance) {
+      try { hlsInstance.destroy(); } catch {}
+      hlsInstance = null;
+    }
+    useHlsEndpoint = false;
+  };
+
+  const p2pCachePut = (segKey, buf) => {
+    if (!segKey || !buf || !buf.byteLength || buf.byteLength > 8 * 1024 * 1024) return;
+    if (p2pCache.has(segKey)) return;
+    p2pCache.set(segKey, buf);
+    p2pCacheOrder.push(segKey);
+    p2pCacheBytes += buf.byteLength;
+    while (p2pCacheBytes > P2P_MAX_CACHE_BYTES && p2pCacheOrder.length > 2) {
+      const old = p2pCacheOrder.shift();
+      const prev = p2pCache.get(old);
+      if (prev) {
+        p2pCacheBytes -= prev.byteLength;
+        p2pCache.delete(old);
+      }
+    }
+    for (const peer of p2pPeers.values()) {
+      if (peer.dc && peer.dc.readyState === "open") {
+        try { peer.dc.send(JSON.stringify({ t: "have", k: segKey })); } catch {}
+      }
+    }
+  };
+
+  const sendP2pSignal = (toViewerId, signal) => {
+    void fetch(ROOM_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "p2p_signal", viewerId: VIEWER_ID, toViewerId, signal })
+    }).catch(() => {});
+  };
+
+  const closeP2pPeer = peerId => {
+    const p = p2pPeers.get(peerId);
+    if (!p) return;
+    try { p.dc?.close(); } catch {}
+    try { p.pc?.close(); } catch {}
+    p2pPeers.delete(peerId);
+  };
+
+  const closeP2pSwarm = () => {
+    for (const pid of Array.from(p2pPeers.keys())) closeP2pPeer(pid);
+  };
+
+  const wireP2pChannel = (peerId, dc) => {
+    const entry = p2pPeers.get(peerId);
+    if (!entry) return;
+    entry.dc = dc;
+    dc.binaryType = "arraybuffer";
+    dc.onopen = () => {
+      for (const k of p2pCache.keys()) {
+        try { dc.send(JSON.stringify({ t: "have", k })); } catch {}
+      }
+    };
+    dc.onmessage = ev => {
+      if (typeof ev.data === "string") {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.t === "have" && typeof msg.k === "string") {
+            entry.haves.add(msg.k);
+          } else if (msg.t === "get" && typeof msg.k === "string") {
+            const buf = p2pCache.get(msg.k);
+            if (buf && dc.readyState === "open") {
+              const keyBytes = new TextEncoder().encode(msg.k);
+              const pkt = new Uint8Array(2 + keyBytes.length + buf.byteLength);
+              pkt[0] = (keyBytes.length >> 8) & 0xff;
+              pkt[1] = keyBytes.length & 0xff;
+              pkt.set(keyBytes, 2);
+              pkt.set(new Uint8Array(buf), 2 + keyBytes.length);
+              dc.send(pkt.buffer);
+            }
+          }
+        } catch {}
+      } else if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 2) {
+        const view = new Uint8Array(ev.data);
+        const kLen = (view[0] << 8) | view[1];
+        if (2 + kLen <= view.byteLength) {
+          const segKey = new TextDecoder().decode(view.subarray(2, 2 + kLen));
+          const segBuf = ev.data.slice(2 + kLen);
+          p2pBytesReceived += segBuf.byteLength;
+          p2pCachePut(segKey, segBuf);
+          const resolver = p2pPendingGets.get(segKey);
+          if (resolver) {
+            p2pPendingGets.delete(segKey);
+            resolver(segBuf);
+          }
+        }
+      }
+    };
+  };
+
+  const getOrCreateP2pPeer = (peerId, initiator) => {
+    if (p2pPeers.has(peerId) || typeof RTCPeerConnection === "undefined") {
+      return p2pPeers.get(peerId) || null;
+    }
+    const pc = new RTCPeerConnection({ iceServers: P2P_ICE_SERVERS });
+    const entry = { pc, dc: null, haves: new Set() };
+    p2pPeers.set(peerId, entry);
+    pc.onicecandidate = e => {
+      if (e.candidate) sendP2pSignal(peerId, { type: "ice", candidate: e.candidate });
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+        closeP2pPeer(peerId);
+      }
+    };
+    pc.ondatachannel = e => wireP2pChannel(peerId, e.channel);
+    if (initiator) {
+      const dc = pc.createDataChannel("dp2p-seg", { ordered: true });
+      wireP2pChannel(peerId, dc);
+      pc.createOffer()
+        .then(offer => pc.setLocalDescription(offer).then(() => offer))
+        .then(offer => sendP2pSignal(peerId, { type: "sdp", sdp: offer }))
+        .catch(() => {});
+    }
+    return entry;
+  };
+
+  const handleP2pSignal = async (fromId, signal) => {
+    if (!fromId || !signal || typeof RTCPeerConnection === "undefined") return;
+    const entry = getOrCreateP2pPeer(fromId, false);
+    if (!entry) return;
+    try {
+      if (signal.type === "sdp" && signal.sdp) {
+        await entry.pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+        if (signal.sdp.type === "offer") {
+          const ans = await entry.pc.createAnswer();
+          await entry.pc.setLocalDescription(ans);
+          sendP2pSignal(fromId, { type: "sdp", sdp: ans });
+        }
+      } else if (signal.type === "ice" && signal.candidate) {
+        await entry.pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+      }
+    } catch {}
+  };
+
+  const reconcileP2pPeers = peerIds => {
+    if (!Array.isArray(peerIds) || !currentRoom) {
+      closeP2pSwarm();
+      return;
+    }
+    const activeSet = new Set(peerIds.filter(id => id && id !== VIEWER_ID));
+    for (const existingId of Array.from(p2pPeers.keys())) {
+      if (!activeSet.has(existingId)) closeP2pPeer(existingId);
+    }
+    for (const pid of activeSet) {
+      if (!p2pPeers.has(pid)) {
+        const initiator = VIEWER_ID < pid;
+        getOrCreateP2pPeer(pid, initiator);
+      }
+    }
+  };
+
+  const p2pFetchSegment = (url, timeoutMs = 1400) => {
+    const m = /\\/hls\\/[^/]+\\/([^?]+)/.exec(url);
+    const segKey = m ? m[1] : "";
+    if (!segKey || (!segKey.endsWith(".m4s") && !segKey.endsWith(".mp4"))) {
+      return Promise.resolve(null);
+    }
+    const cached = p2pCache.get(segKey);
+    if (cached) return Promise.resolve({ segKey, data: cached });
+
+    let chosenPeer = null;
+    for (const peer of p2pPeers.values()) {
+      if (peer.dc && peer.dc.readyState === "open" && peer.haves.has(segKey)) {
+        chosenPeer = peer;
+        break;
+      }
+    }
+    if (!chosenPeer) return Promise.resolve(null);
+
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        p2pPendingGets.delete(segKey);
+        resolve(null);
+      }, timeoutMs);
+      p2pPendingGets.set(segKey, buf => {
+        clearTimeout(timer);
+        resolve({ segKey, data: buf });
+      });
+      try {
+        chosenPeer.dc.send(JSON.stringify({ t: "get", k: segKey }));
+      } catch {
+        clearTimeout(timer);
+        p2pPendingGets.delete(segKey);
+        resolve(null);
+      }
+    });
+  };
+
   const loadSourceAt = async (sec, keepPaused = false) => {
     const targetSec = Math.max(0, totalDuration > 0 ? Math.min(totalDuration - 0.5, sec) : sec);
 
@@ -745,6 +1099,85 @@ export const WATCH_PLAYER_JS = `(() => {
     streamOffset = targetSec;
     const compatFlag = forceCompatH264 ? "&compat=1" : "";
     const qFlag = currentQuality !== "orig" ? ("&q=" + encodeURIComponent(currentQuality)) : "";
+
+    const canTryHls = !ENTRY_PATH && (IS_NON_NATIVE_CONTAINER || !meta?.directPlayable || currentQuality !== "orig" || forceCompatH264);
+    if (canTryHls && await ensureHlsLoaded() && window.Hls && window.Hls.isSupported()) {
+      const hlsUrl = withAuth(HLS_BASE + "/master.m3u8?t=" + targetSec.toFixed(2) + compatFlag + qFlag);
+      destroyHls();
+      useHlsEndpoint = true;
+      showOsd(currentQuality !== "orig" ? ("HLS " + currentQuality + "...") : "Iniciando stream HLS RAM...");
+
+      const BaseLoader = window.Hls.DefaultConfig.loader;
+      class P2pHlsLoader extends BaseLoader {
+        load(context, config, callbacks) {
+          const url = context.url || "";
+          const m = /\\/hls\\/[^/]+\\/([^?]+)/.exec(url);
+          const segKey = m ? m[1] : "";
+          const isBinarySeg = segKey.endsWith(".m4s") || segKey.endsWith(".mp4");
+          if (!isBinarySeg) {
+            super.load(context, config, callbacks);
+            return;
+          }
+          void p2pFetchSegment(url).then(hit => {
+            if (hit && hit.data) {
+              const now = performance.now();
+              callbacks.onSuccess({ url, data: hit.data }, { trequest: now - 5, tfirst: now, tload: now, loaded: hit.data.byteLength, total: hit.data.byteLength }, context, null);
+              return;
+            }
+            const origOnSuccess = callbacks.onSuccess;
+            callbacks.onSuccess = (response, stats, ctx, netDetails) => {
+              if (response && response.data instanceof ArrayBuffer) {
+                p2pCachePut(segKey, response.data);
+              }
+              origOnSuccess(response, stats, ctx, netDetails);
+            };
+            super.load(context, config, callbacks);
+          });
+        }
+      }
+
+      const hls = new window.Hls({
+        fLoader: P2pHlsLoader,
+        lowLatencyMode: false,
+        maxBufferLength: 30,
+        maxMaxBufferLength: 60,
+        backBufferLength: 20
+      });
+      hlsInstance = hls;
+      let hlsReady = false;
+      const loadedOk = await new Promise(resolve => {
+        const failTimer = setTimeout(() => { if (!hlsReady) resolve(false); }, 6500);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          hlsReady = true;
+          clearTimeout(failTimer);
+          if (hls.audioTracks && hls.audioTracks.length > currentAudioIdx) {
+            hls.audioTrack = currentAudioIdx;
+          }
+          resolve(true);
+        });
+        hls.on(window.Hls.Events.ERROR, (_ev, data) => {
+          if (data && data.fatal && !hlsReady) {
+            clearTimeout(failTimer);
+            resolve(false);
+          }
+        });
+        hls.loadSource(hlsUrl);
+        hls.attachMedia(player);
+      });
+
+      if (loadedOk) {
+        player.playbackRate = currentRate;
+        if (!keepPaused) await playWithAutoplayFallback();
+        else player.pause();
+        renderCurrentSubtitle();
+        updateInfoSummary();
+        return;
+      }
+      destroyHls();
+    } else {
+      destroyHls();
+    }
+
     const url = withAuth(withEntry(STREAM_BASE + "?a=" + currentAudioIdx + "&t=" + targetSec.toFixed(2) + compatFlag + qFlag));
     showOsd(currentQuality !== "orig" ? ("Streaming " + currentQuality + "...") : (forceCompatH264 ? "Transcodificando H.264 HQ..." : "Sincronizando stream..."));
     player.src = url;
@@ -768,6 +1201,10 @@ export const WATCH_PLAYER_JS = `(() => {
     if (!fromRemote && !hasStartedPlayback) {
       hasStartedPlayback = true;
       if (centerPlay) centerPlay.classList.add("hidden");
+      if (posterBackdrop) {
+        posterBackdrop.classList.remove("visible");
+        posterBackdrop.classList.add("hidden");
+      }
     }
 
     const isTargetInBufferedRange = relSec => {
@@ -829,6 +1266,15 @@ export const WATCH_PLAYER_JS = `(() => {
       if (canSeekNow) {
         lastSyncSeekAt = Date.now();
         await seekTo(targetTime, { fromRemote: true, keepPaused: targetPaused });
+      }
+      if (room.barrierWaiting && room.barrierId && room.barrierId !== lastAckedBarrierId) {
+        lastAckedBarrierId = room.barrierId;
+        showOsd("Sincronizando grupo...", 2400);
+        if (!canSeekNow) {
+          lastSyncSeekAt = Date.now();
+          await seekTo(targetTime, { fromRemote: true, keepPaused: true });
+        }
+        void roomAction("ready", { roomId: room.roomId, barrierId: room.barrierId });
       }
       if (targetPaused && !player.paused) {
         player.pause();
@@ -912,11 +1358,67 @@ export const WATCH_PLAYER_JS = `(() => {
     }, 5000);
   };
 
+  const processRoomSnapshot = async (data, reqStartMs, action = "sse") => {
+    if (!data) return;
+    const prevViewers = viewerTotal;
+    const prevInRoom = Boolean(currentRoom);
+    updatePresenceUI(data);
+
+    const wasInRoom = Boolean(currentRoom);
+    if (!data.room && wasInRoom) {
+      currentRoom = null;
+      lastSeenRoomRev = 0;
+      setPartyUrlParam(null);
+      if (action !== "leave") showOsd("Watch Together! ha finalizado", 2200);
+    }
+
+    if (data.room) {
+      const nextRev = Number(data.room.revision) || 0;
+      const revChangedByOther = Boolean(
+        nextRev &&
+        nextRev !== lastSeenRoomRev &&
+        data.room.lastControllerId !== VIEWER_ID
+      );
+      lastSeenRoomRev = nextRev || lastSeenRoomRev;
+
+      if (action === "create") {
+        currentRoom = data.room;
+        setPartyUrlParam(data.room.roomId);
+      } else if (action === "join" || revChangedByOther || !data.room.isHost) {
+        if (action === "join") setPartyUrlParam(data.room.roomId);
+        await applyRemoteRoomState(data.room, reqStartMs, action === "join" || revChangedByOther);
+        if (revChangedByOther && action !== "join" && !data.room.barrierWaiting) {
+          showOsd("Sincronizado (" + fmtTime(data.room.expectedTime) + ")", 1200);
+        }
+      } else {
+        currentRoom = data.room;
+      }
+      updateLockCtrlUI();
+      reconcileP2pPeers(data.room.p2pPeers || []);
+      if (activeMenu === "party") renderPartyPopover();
+    } else {
+      updateLockCtrlUI();
+      closeP2pSwarm();
+      if (!currentRoom && availableRooms.length > 0 && announcedLiveRoomId !== availableRooms[0].roomId) {
+        announcedLiveRoomId = availableRooms[0].roomId;
+        showOsd("Watch Together! activo", 3200);
+      }
+    }
+
+    if (
+      prevViewers !== viewerTotal ||
+      prevInRoom !== Boolean(currentRoom) ||
+      action === "create" ||
+      action === "join" ||
+      action === "leave"
+    ) {
+      void pushLocalRpc(true);
+    }
+  };
+
   const roomAction = async (action, extra = {}) => {
     const reqStartMs = Date.now();
     try {
-      const prevViewers = viewerTotal;
-      const prevInRoom = Boolean(currentRoom);
       const resp = await fetch(ROOM_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -925,60 +1427,52 @@ export const WATCH_PLAYER_JS = `(() => {
       const data = await resp.json().catch(() => null);
       if (!data) return null;
 
-      updatePresenceUI(data);
-
       if (!resp.ok) {
+        updatePresenceUI(data);
         if (action === "join" && data.error) showOsd(data.error, 2200);
         return data;
       }
 
-      const wasInRoom = Boolean(currentRoom);
-      if (!data.room && wasInRoom) {
-        currentRoom = null;
-        lastSeenRoomRev = 0;
-        setPartyUrlParam(null);
-        if (action !== "leave") showOsd("Watch Together! ha finalizado", 2200);
-      }
-
-      if (data.room) {
-        const nextRev = Number(data.room.revision) || 0;
-        const revChangedByOther = Boolean(
-          nextRev &&
-          nextRev !== lastSeenRoomRev &&
-          data.room.lastControllerId !== VIEWER_ID
-        );
-        lastSeenRoomRev = nextRev || lastSeenRoomRev;
-
-        if (action === "create") {
-          currentRoom = data.room;
-          setPartyUrlParam(data.room.roomId);
-        } else if (action === "join" || revChangedByOther || !data.room.isHost) {
-          if (action === "join") setPartyUrlParam(data.room.roomId);
-          await applyRemoteRoomState(data.room, reqStartMs, action === "join" || revChangedByOther);
-          if (revChangedByOther && action !== "join") {
-            showOsd("Sincronizado (" + fmtTime(data.room.expectedTime) + ")", 1200);
-          }
-        } else {
-          currentRoom = data.room;
-        }
-      } else if (!currentRoom && availableRooms.length > 0 && announcedLiveRoomId !== availableRooms[0].roomId) {
-        announcedLiveRoomId = availableRooms[0].roomId;
-        showOsd("Watch Together! activo", 3200);
-      }
-
-      if (
-        prevViewers !== viewerTotal ||
-        prevInRoom !== Boolean(currentRoom) ||
-        action === "create" ||
-        action === "join" ||
-        action === "leave"
-      ) {
-        void pushLocalRpc(true);
-      }
-
+      await processRoomSnapshot(data, reqStartMs, action);
       return data;
     } catch {
       return null;
+    }
+  };
+
+  const connectRoomEvents = () => {
+    if (roomPollingStopped || typeof EventSource === "undefined") return;
+    if (roomEventSource) {
+      try { roomEventSource.close(); } catch {}
+      roomEventSource = null;
+    }
+    try {
+      const es = new EventSource(ROOM_EVENTS_URL + "?viewerId=" + encodeURIComponent(VIEWER_ID));
+      roomEventSource = es;
+      es.onopen = () => {
+        sseConnected = true;
+      };
+      es.addEventListener("room", ev => {
+        sseConnected = true;
+        try {
+          const data = JSON.parse(ev.data);
+          void processRoomSnapshot(data, Date.now(), "sse");
+        } catch {}
+      });
+      es.addEventListener("p2p_signal", ev => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg && msg.fromViewerId && msg.signal) {
+            void handleP2pSignal(msg.fromViewerId, msg.signal);
+          }
+        } catch {}
+      });
+      es.onerror = () => {
+        sseConnected = false;
+        scheduleHeartbeat();
+      };
+    } catch {
+      sseConnected = false;
     }
   };
 
@@ -986,7 +1480,9 @@ export const WATCH_PLAYER_JS = `(() => {
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
     if (roomPollingStopped) return;
     if (document.hidden && !currentRoom) return;
-    const intervalMs = currentRoom ? 1500 : (viewerTotal > 1 ? 5000 : 15000);
+    const intervalMs = sseConnected
+      ? (currentRoom ? 4000 : 10000)
+      : (currentRoom ? 1500 : (viewerTotal > 1 ? 5000 : 15000));
     heartbeatTimer = setTimeout(async () => {
       if (document.hidden && !currentRoom) return;
       if (currentRoom && currentRoom.isHost) {
@@ -1222,6 +1718,10 @@ export const WATCH_PLAYER_JS = `(() => {
     if (hasStartedPlayback) return;
     hasStartedPlayback = true;
     if (centerPlay) centerPlay.classList.add("hidden");
+    if (posterBackdrop) {
+      posterBackdrop.classList.remove("visible");
+      posterBackdrop.classList.add("hidden");
+    }
     waitingForSoundGesture = false;
     player.muted = false;
     player.volume = desiredVolume > 0 ? desiredVolume : 0.5;
@@ -1374,6 +1874,11 @@ export const WATCH_PLAYER_JS = `(() => {
         onClick: async () => {
           if (t.index === currentAudioIdx) return;
           currentAudioIdx = t.index;
+          if (useHlsEndpoint && hlsInstance && hlsInstance.audioTracks && hlsInstance.audioTracks.length > t.index) {
+            hlsInstance.audioTrack = t.index;
+            showOsd("Audio: " + t.label, 1200);
+            return;
+          }
           useStreamEndpoint = true;
           isApplyingRemoteSync = true;
           try {
@@ -1889,8 +2394,9 @@ export const WATCH_PLAYER_JS = `(() => {
       const vPeers = makeMetric("Espectadores", String(viewerTotal));
       const vSpeed = makeMetric("Velocidad", "—");
       const vDone = makeMetric("Completado", "0.0%");
-      const vBuf = makeMetric("Buffer", "0s");
+      const vBuf = makeMetric("Buffer", "0.0s");
       const vPing = makeMetric("Latencia", "—");
+      const vTransport = makeMetric("Transporte", useHlsEndpoint ? "HLS RAM" : (useStreamEndpoint ? "Stream" : "Directo"));
       const vVideo = makeMetric("Vídeo", formatVideoRes(meta?.width, meta?.height) + (hwDecodeActive ? " • GPU" : ""));
       card.appendChild(grid);
 
@@ -1962,6 +2468,12 @@ export const WATCH_PLAYER_JS = `(() => {
           const dur = totalDuration || (Number.isFinite(player.duration) ? player.duration : 0);
           const absBuffered = useStreamEndpoint ? (streamOffset + bufferedMax) : bufferedMax;
           const pct = dur > 0 ? Math.min(100, (absBuffered / dur) * 100) : 0;
+          const openPeers = Array.from(p2pPeers.values()).filter(p => p.dc && p.dc.readyState === "open").length;
+          if (vTransport) {
+            vTransport.textContent = (useHlsEndpoint && openPeers > 0)
+              ? ("P2P Swarm (" + openPeers + " peers" + (p2pBytesReceived > 0 ? (" · " + fmtBytes(p2pBytesReceived)) : "") + ")")
+              : (useHlsEndpoint ? "HLS RAM" : (useStreamEndpoint ? "Stream" : "Directo"));
+          }
 
           vPeers.textContent = String(Math.max(1, Number(data.viewers) || viewerTotal));
           if (speedMeasured) vSpeed.textContent = fmtSpeed(speedBps);
@@ -2022,7 +2534,85 @@ export const WATCH_PLAYER_JS = `(() => {
     openPopover("chapters", chapterBtn, items);
   };
 
-  partyBtn.onclick = () => {
+  const buildViewersListEl = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "viewers-list";
+    const profiles = Array.isArray(currentRoom?.viewerProfiles) && currentRoom.viewerProfiles.length
+      ? currentRoom.viewerProfiles
+      : (Array.isArray(currentRoom?.p2pPeers) ? currentRoom.p2pPeers.map((id, idx) => ({
+          viewerId: id,
+          name: idx === 0 ? "Anfitrión" : ("Espectador " + idx),
+          isHost: idx === 0,
+          canControl: idx === 0 || Boolean(currentRoom?.allowAllControl)
+        })) : []);
+
+    const privList = Array.isArray(currentRoom?.privilegedViewerIds) ? currentRoom.privilegedViewerIds : [];
+    const allowAll = Boolean(currentRoom?.allowAllControl);
+
+    profiles.forEach(p => {
+      const row = document.createElement("div");
+      row.className = "viewer-row";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "viewer-name";
+      const isSelf = p.viewerId === VIEWER_ID;
+      nameEl.textContent = p.name + (isSelf ? " (Tú)" : "");
+      row.appendChild(nameEl);
+
+      if (p.isHost) {
+        const tag = document.createElement("span");
+        tag.className = "viewer-perm-tag host";
+        tag.textContent = "Host";
+        row.appendChild(tag);
+      } else if (currentRoom.isHost) {
+        const isPriv = privList.includes(p.viewerId);
+        const granted = allowAll || isPriv;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "viewer-perm-btn" + (granted ? " granted" : "");
+        btn.textContent = allowAll ? "Todos" : (isPriv ? "Con control" : "Sin control");
+        btn.onclick = e => {
+          e.stopPropagation();
+          if (currentRoom.allowAllControl) {
+            showOsd("Candado global abierto: todos tienen control", 1800);
+            return;
+          }
+          const nextAllow = !isPriv;
+          const prevArr = Array.isArray(currentRoom.privilegedViewerIds) ? currentRoom.privilegedViewerIds.slice() : [];
+          if (nextAllow) {
+            if (!prevArr.includes(p.viewerId)) prevArr.push(p.viewerId);
+          } else {
+            const idx = prevArr.indexOf(p.viewerId);
+            if (idx >= 0) prevArr.splice(idx, 1);
+          }
+          currentRoom.privilegedViewerIds = prevArr;
+          if (Array.isArray(currentRoom.viewerProfiles)) {
+            currentRoom.viewerProfiles.forEach(vp => {
+              if (vp.viewerId === p.viewerId) vp.canControl = nextAllow;
+            });
+          }
+          renderPartyPopover();
+          showOsd(nextAllow ? ("Control concedido a " + p.name) : ("Control retirado a " + p.name), 1600);
+          void roomAction("set_viewer_control", {
+            roomId: currentRoom.roomId,
+            targetViewerId: p.viewerId,
+            allowControl: nextAllow
+          });
+        };
+        row.appendChild(btn);
+      } else if (p.canControl) {
+        const tag = document.createElement("span");
+        tag.className = "viewer-perm-tag";
+        tag.textContent = "Control";
+        row.appendChild(tag);
+      }
+
+      wrap.appendChild(row);
+    });
+    return wrap;
+  };
+
+  const renderPartyPopover = (toggle = false) => {
     const items = [
       {
         header: currentRoom
@@ -2097,11 +2687,14 @@ export const WATCH_PLAYER_JS = `(() => {
             ? ["M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3Zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"]
             : ["M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2Zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2Zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1s3.1 1.39 3.1 3.1v2Z"],
           onClick: () => {
-            void roomAction("config", {
+            const nextAllow = !Boolean(currentRoom.allowAllControl);
+            currentRoom.allowAllControl = nextAllow;
+            updateLockCtrlUI();
+            void roomAction("toggle_control", {
               roomId: currentRoom.roomId,
-              allowAllControl: !currentRoom.allowAllControl
+              allowAllControl: nextAllow
             });
-            showOsd(!currentRoom.allowAllControl ? "Todos controlan" : "Solo anfitrión", 1600);
+            showOsd(nextAllow ? "Todos controlan" : "Solo anfitrión", 1600);
           }
         });
       } else {
@@ -2124,14 +2717,21 @@ export const WATCH_PLAYER_JS = `(() => {
           currentRoom = null;
           lastSeenRoomRev = 0;
           setPartyUrlParam(null);
+          updateLockCtrlUI();
           showOsd("Sesión cerrada", 1400);
         }
       });
 
       items.push({ iconBar });
+      items.push({ header: "Espectadores en sala" });
+      items.push({ customEl: buildViewersListEl() });
     }
 
-    openPopover("party", partyBtn, items);
+    openPopover("party", partyBtn, items, toggle);
+  };
+
+  partyBtn.onclick = () => {
+    renderPartyPopover(true);
   };
 
   nativeBtn.onclick = () => {
@@ -2173,10 +2773,62 @@ export const WATCH_PLAYER_JS = `(() => {
 
   pipBtn.onclick = async () => {
     try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (player.requestPictureInPicture) await player.requestPictureInPicture();
-    } catch {}
+      player.disablePictureInPicture = false;
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (typeof player.requestPictureInPicture === "function") {
+        await player.requestPictureInPicture();
+      } else if (typeof player.webkitSetPresentationMode === "function") {
+        const nextMode = player.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+        player.webkitSetPresentationMode(nextMode);
+      } else {
+        showOsd("Picture-in-Picture no soportado en este navegador", 1800);
+      }
+    } catch {
+      showOsd("No se pudo activar Picture-in-Picture", 1800);
+    }
   };
+  if (mobileMoreBtn) {
+    mobileMoreBtn.onclick = () => {
+      const dlUrl = dlCircleBtn ? dlCircleBtn.href : withAuth("/dl/" + encodedToken + "/" + encodedName);
+      const items = [
+        { header: "Opciones" },
+        {
+          label: "Descargar archivo original",
+          badge: FILE_SIZE || "Archivo",
+          onClick: () => {
+            const a = document.createElement("a");
+            a.href = dlUrl;
+            a.download = FILENAME;
+            a.rel = "noopener";
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            showOsd("Descargando archivo original...", 2200);
+          }
+        }
+      ];
+      if (chapterBtn && chapterBtn.style.display !== "none") {
+        items.push({ label: "Capítulos y velocidad", onClick: () => chapterBtn.click() });
+      }
+      if (qualityBtn && qualityBtn.style.display !== "none") {
+        items.push({ label: "Calidad de streaming", onClick: () => qualityBtn.click() });
+      }
+      if (aspectBtn && aspectBtn.style.display !== "none") {
+        items.push({ label: "Modo de pantalla", onClick: () => aspectBtn.click() });
+      }
+      if (statsBtn && statsBtn.style.display !== "none") {
+        items.push({ label: "Estadísticas de red", onClick: () => statsBtn.click() });
+      }
+      if (nativeBtn && nativeBtn.style.display !== "none") {
+        items.push({ label: "Abrir en reproductor nativo", onClick: () => nativeBtn.click() });
+      }
+      if (pipBtn && pipBtn.style.display !== "none") {
+        items.push({ label: "Picture-in-Picture", onClick: () => pipBtn.click() });
+      }
+      openPopover("mobileMore", mobileMoreBtn, items);
+    };
+  }
   fsBtn.onclick = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void stage.requestFullscreen?.();
@@ -2194,7 +2846,13 @@ export const WATCH_PLAYER_JS = `(() => {
 
   const leaveViewerBeacon = () => {
     roomPollingStopped = true;
+    closeP2pSwarm();
+    destroyHls();
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
+    if (roomEventSource) {
+      try { roomEventSource.close(); } catch {}
+      roomEventSource = null;
+    }
     if (rpcTimer) clearInterval(rpcTimer);
     try {
       const payload = new Blob(
@@ -3148,6 +3806,16 @@ export const WATCH_PLAYER_JS = `(() => {
         useStreamEndpoint = true;
       }
 
+      if (viewerKind === "video" && !hasStartedPlayback && posterBackdrop && meta.tmdb && meta.tmdb.posterUrl) {
+        if (posterBg) posterBg.src = meta.tmdb.posterUrl;
+        if (posterImg) posterImg.src = meta.tmdb.posterUrl;
+        if (posterMeta) {
+          posterMeta.textContent = meta.tmdb.title + (meta.tmdb.epInfo ? (" · " + meta.tmdb.epInfo) : "");
+        }
+        posterBackdrop.classList.remove("hidden");
+        posterBackdrop.classList.add("visible");
+      }
+
       updateTimeUI();
       updateInfoSummary();
     }
@@ -3218,6 +3886,8 @@ export const WATCH_PLAYER_JS = `(() => {
       void selectSubtitleTrack(initSubTrack, true);
     }
 
+    updateLockCtrlUI();
+    connectRoomEvents();
     scheduleHeartbeat();
     void pushLocalRpc(true);
     scheduleRpcUpdates();
@@ -4585,6 +5255,137 @@ export function renderWatchPlayerHtml(params: {
     color: #111;
     transform: scale(1.08);
   }
+  .poster-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 280ms ease;
+    background: #090a0f;
+  }
+  .poster-backdrop.visible { opacity: 1; }
+  .poster-backdrop.hidden { opacity: 0; pointer-events: none; }
+  .poster-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    filter: blur(28px) brightness(0.32);
+    transform: scale(1.14);
+  }
+  .poster-card {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 16px;
+  }
+  .poster-img {
+    max-height: min(60vh, 410px);
+    max-width: 72vw;
+    border-radius: 12px;
+    object-fit: cover;
+    box-shadow: 0 22px 60px rgba(0,0,0,0.78);
+    border: 1px solid rgba(255,255,255,0.14);
+  }
+  .poster-meta {
+    font-size: 14px;
+    font-weight: 600;
+    color: rgba(255,255,255,0.92);
+    text-shadow: 0 2px 8px rgba(0,0,0,0.85);
+    max-width: 76vw;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lock-ctrl-btn.unlocked { color: #22c55e; }
+  .viewer-lock-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.16);
+    background: rgba(255,255,255,0.08);
+    color: #e4e4e7;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  .viewer-lock-badge:hover { background: rgba(255,255,255,0.16); }
+  .viewer-lock-badge.unlocked {
+    background: rgba(34,197,94,0.18);
+    border-color: rgba(34,197,94,0.55);
+    color: #86efac;
+  }
+  .viewers-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px 6px 6px;
+    max-height: 200px;
+    overflow-y: auto;
+  }
+  .viewer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 6px;
+    border-radius: 6px;
+    background: rgba(255,255,255,0.04);
+  }
+  .viewer-name {
+    font-size: 12px;
+    color: #f4f4f5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .viewer-perm-btn {
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.16);
+    background: rgba(255,255,255,0.08);
+    color: #e4e4e7;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .viewer-perm-btn:hover { background: rgba(255,255,255,0.18); }
+  .viewer-perm-btn.granted {
+    background: rgba(34,197,94,0.2);
+    border-color: rgba(34,197,94,0.6);
+    color: #86efac;
+  }
+  .viewer-perm-tag {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(34,197,94,0.18);
+    color: #86efac;
+    font-size: 10px;
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+  .viewer-perm-tag.host {
+    background: rgba(245,158,11,0.2);
+    color: #fcd34d;
+  }
   .center-play {
     position: absolute;
     left: 50%;
@@ -4645,11 +5446,22 @@ export function renderWatchPlayerHtml(params: {
     cursor: pointer;
   }
   .pop-sync-btn:hover { background: rgba(245,158,11,0.85); color: #111; }
+  .mobile-more-btn { display: none; }
+  @media (pointer: coarse) {
+    .stage.idle { cursor: default; }
+    .stage.idle video, .stage video {
+      opacity: 1 !important;
+      filter: none !important;
+      visibility: visible !important;
+    }
+  }
   @media (max-width: 720px) {
     .osc-center { position: static; transform: none; gap: 10px; }
     .osc-group { gap: 8px; }
     .vol-slider { display: none; }
     .time-text { font-size: 11px; }
+    .osc-secondary { display: none !important; }
+    .mobile-more-btn { display: inline-flex; }
   }
 </style>
 </head>
@@ -4678,6 +5490,13 @@ export function renderWatchPlayerHtml(params: {
       <button class="sync-done" id="syncDone" type="button" title="Cerrar modo sincronía (Esc)" aria-label="Cerrar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
     </div>
     <video id="player" playsinline preload="metadata"></video>
+    <div class="poster-backdrop" id="posterBackdrop">
+      <img class="poster-bg" id="posterBg" alt="" />
+      <div class="poster-card">
+        <img class="poster-img" id="posterImg" alt="" />
+        <div class="poster-meta" id="posterMeta"></div>
+      </div>
+    </div>
     <button class="center-play" id="centerPlay" type="button" aria-label="Reproducir">
       <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor" style="margin-left:3px"><path d="M8 5v14l11-7-11-7Z"/></svg>
     </button>
@@ -4699,7 +5518,7 @@ export function renderWatchPlayerHtml(params: {
 
       <div class="osc-row">
         <div class="osc-group">
-          <button class="icon-btn" id="chapterBtn" type="button" title="Capítulos y velocidad">
+          <button class="icon-btn osc-secondary" id="chapterBtn" type="button" title="Capítulos y velocidad">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h12v2H3v-2Z"/></svg>
           </button>
           <button class="icon-btn" id="audioBtn" type="button" title="Pista de audio">
@@ -4708,7 +5527,7 @@ export function renderWatchPlayerHtml(params: {
           <button class="icon-btn" id="subBtn" type="button" title="Subtítulos y sincronía (C / Z / X)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2Zm0 14H4V6h16v12ZM6 10h2v2H6v-2Zm0 4h8v2H6v-2Zm10 0h2v2h-2v-2Zm-6-4h8v2h-8v-2Z"/></svg>
           </button>
-          <button class="icon-btn" id="qualityBtn" type="button" title="Calidad de streaming">
+          <button class="icon-btn osc-secondary" id="qualityBtn" type="button" title="Calidad de streaming">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
           </button>
           <button class="icon-btn" id="muteBtn" type="button" title="Silenciar (M)">
@@ -4739,20 +5558,24 @@ export function renderWatchPlayerHtml(params: {
             <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3Zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"/></svg>
             <span class="viewer-count" id="viewerCount">1</span>
           </button>
-          <button class="icon-btn" id="statsBtn" type="button" title="Estadísticas de red">
+          <button class="icon-btn lock-ctrl-btn" id="lockCtrlBtn" type="button" style="display:none" title="Control de sala"></button>
+          <button class="icon-btn osc-secondary" id="statsBtn" type="button" title="Estadísticas de red">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
           </button>
-          <button class="icon-btn" id="aspectBtn" type="button" title="Modo de pantalla (Original / Recortar / Estirar / Zoom)">
+          <button class="icon-btn osc-secondary" id="aspectBtn" type="button" title="Modo de pantalla (Original / Recortar / Estirar / Zoom)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 10h2v4H8M16 14h-2v-4h2"/></svg>
           </button>
-          <button class="icon-btn" id="nativeBtn" type="button" title="Abrir en reproductor nativo (VLC / mpv)">
+          <button class="icon-btn osc-secondary" id="nativeBtn" type="button" title="Abrir en reproductor nativo (VLC / mpv)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </button>
-          <a class="icon-btn dl-circle-btn" id="dlCircleBtn" href="${escapeHtml(rawDownloadUrl)}" download="${safeTitle}" title="Descargar archivo original">
+          <a class="icon-btn dl-circle-btn osc-secondary" id="dlCircleBtn" href="${escapeHtml(rawDownloadUrl)}" download="${safeTitle}" title="Descargar archivo original">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13"/><path d="m6 11 6 6 6-6"/><path d="M5 20h14"/></svg>
           </a>
-          <button class="icon-btn" id="pipBtn" type="button" title="Picture-in-Picture">
+          <button class="icon-btn osc-secondary" id="pipBtn" type="button" title="Picture-in-Picture">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M19 7h-8v6h8V7Zm2-4H3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Zm0 16H3V5h18v14Z"/></svg>
+          </button>
+          <button class="icon-btn mobile-more-btn" id="mobileMoreBtn" type="button" title="Más opciones" aria-label="Más opciones">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>
           </button>
           <button class="icon-btn" id="fsBtn" type="button" title="Pantalla completa (F)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3Zm-2-4h2V7h3V5H5v5Zm12 7h-3v2h5v-5h-2v3ZM14 5v2h3v3h2V5h-5Z"/></svg>

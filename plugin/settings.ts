@@ -1,7 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
 import { OptionType } from "@utils/types";
 
-import type { LitterboxExpiry, ShareProviderId } from "./types";
+import type { ShareProviderId } from "./types";
 
 export const FIXED_RPC_CLIENT_ID = "1512598323725602878";
 export const FIXED_TMDB_API_KEY = "cd8015c4e4de965057e0282c9d19610f";
@@ -29,6 +29,17 @@ export const PROVIDER_META: Record<ShareProviderId, {
         name: "Gofile",
         limitText: "Sin límite estricto por archivo (anónimo; funciona con PC apagado)"
     },
+    vikingfile: {
+        label: "VikingFile",
+        name: "VikingFile",
+        limitText: "Sin límite estricto por archivo (15 días tras última descarga; descarga multi-hilo)"
+    },
+    pomf2: {
+        label: "Pomf2 (Enlace directo)",
+        name: "Pomf2",
+        limitText: "Máximo 1 GB por archivo (vídeo directo en el chat; sin anuncios)",
+        maxBytes: 1024 * 1024 * 1024
+    },
     webrtc: {
         label: "WebRTC P2P Directo (Colchón)",
         name: "WebRTC P2P Directo",
@@ -42,8 +53,9 @@ export const settings = definePluginSettings({
         description: "Último método seleccionado (se usa automáticamente al enviar)",
         options: [
             { label: "Túnel Cloudflare (0 €, oculta IP, descarga directa)", value: "cloudflare" as ShareProviderId, default: true },
-            { label: "Litterbox (temporal hasta 1 GB)", value: "litterbox" as ShareProviderId },
+            { label: "Pomf2 (enlace directo hasta 1 GB)", value: "pomf2" as ShareProviderId },
             { label: "Gofile (hosting gratuito)", value: "gofile" as ShareProviderId },
+            { label: "VikingFile (hosting gratuito, sin límite)", value: "vikingfile" as ShareProviderId },
             { label: "WebRTC P2P Directo (colchón — expone IP)", value: "webrtc" as ShareProviderId }
         ]
     },
@@ -80,16 +92,6 @@ export const settings = definePluginSettings({
                 // ignore if native helper not ready
             }
         }
-    },
-    litterboxExpiry: {
-        type: OptionType.SELECT,
-        description: "Caducidad por defecto en Litterbox",
-        options: [
-            { label: "1 hora", value: "1h" as LitterboxExpiry },
-            { label: "12 horas", value: "12h" as LitterboxExpiry },
-            { label: "24 horas", value: "24h" as LitterboxExpiry, default: true },
-            { label: "72 horas", value: "72h" as LitterboxExpiry }
-        ]
     },
     webrtcReceiverUrl: {
         type: OptionType.STRING,

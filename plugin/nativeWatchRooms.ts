@@ -14,6 +14,7 @@ const ROOM_ID_RE = /^[A-Z0-9]{4,12}$/;
 
 interface ViewerEntry {
     viewerId: string;
+    name?: string;
     lastSeenMs: number;
     roomId: string | null;
 }
@@ -30,22 +31,94 @@ interface WatchRoom {
     revision: number;
     lastControllerId: string;
     allowAllControl: boolean;
+    privilegedViewers: Set<string>;
     createdAtMs: number;
+    barrierId: number;
+    barrierWaiting: boolean;
+    barrierUntilMs: number;
+    barrierResumePaused: boolean;
+    barrierReady: Set<string>;
 }
 
 interface RoomActionPayload {
     action?: string;
     viewerId?: string;
+    viewerName?: string;
     roomId?: string;
     time?: number;
     paused?: boolean;
     rate?: number;
     knownRevision?: number;
     allowAllControl?: boolean;
+    targetViewerId?: string;
+    allowControl?: boolean;
+    barrierId?: number;
+    toViewerId?: string;
+    signal?: unknown;
 }
 
 const viewersByToken = new Map<string, Map<string, ViewerEntry>>();
 const roomsByToken = new Map<string, Map<string, WatchRoom>>();
+const sseClientsByToken = new Map<string, Set<{ viewerId: string; res: http.ServerResponse }>>();
+const barrierTimersByRoom = new Map<string, NodeJS.Timeout>();
+
+function notifyP2pSignalSse(token: string, fromViewerId: string, toViewerId: string, signal: unknown) {
+    const clients = sseClientsByToken.get(token);
+    if (!clients || clients.size === 0) return;
+    const payload = JSON.stringify({ fromViewerId, toViewerId, signal });
+    for (const c of Array.from(clients)) {
+        if (c.res.writableEnded || c.res.destroyed) {
+            clients.delete(c);
+            continue;
+        }
+        if (c.viewerId === fromViewerId) continue;
+        if (toViewerId && c.viewerId !== toViewerId) continue;
+        try {
+            c.res.write(`event: p2p_signal\ndata: ${payload}\n\n`);
+        } catch {
+            clients.delete(c);
+        }
+    }
+}
+
+function notifyRoomSse(token: string) {
+    const clients = sseClientsByToken.get(token);
+    if (!clients || clients.size === 0) return;
+    const nowMs = Date.now();
+    pruneShareState(token, nowMs);
+    for (const c of Array.from(clients)) {
+        if (c.res.writableEnded || c.res.destroyed) {
+            clients.delete(c);
+            continue;
+        }
+        try {
+            const snap = buildSnapshot(token, c.viewerId, nowMs);
+            c.res.write(`event: room\ndata: ${JSON.stringify(snap)}\n\n`);
+        } catch {
+            clients.delete(c);
+        }
+    }
+}
+
+function resolveBarrierIfReady(room: WatchRoom, members: number, nowMs: number): boolean {
+    if (!room.barrierWaiting) return false;
+    if (members <= 1 || room.barrierReady.size >= members || nowMs >= room.barrierUntilMs) {
+        room.barrierWaiting = false;
+        room.paused = room.barrierResumePaused;
+        room.updatedAtMs = nowMs;
+        room.lastExplicitSyncAtMs = nowMs;
+        room.revision++;
+        room.barrierReady.clear();
+        const key = `${room.shareToken}:${room.roomId}`;
+        const t = barrierTimersByRoom.get(key);
+        if (t) {
+            clearTimeout(t);
+            barrierTimersByRoom.delete(key);
+        }
+        return true;
+    }
+    return false;
+}
 
 function generateRoomCode(existing: Map<string, WatchRoom>): string {
     for (let attempt = 0; attempt < 16; attempt++) {
@@ -136,9 +209,14 @@ function pruneShareState(token: string, nowMs: number) {
             continue;
         }
 
+        for (const pid of Array.from(room.privilegedViewers)) {
+            const pv = viewers.get(pid);
+            if (!pv || pv.roomId !== roomId) room.privilegedViewers.delete(pid);
+        }
         if (!hostPresent && firstMemberId) {
             room.hostViewerId = firstMemberId;
         }
+        resolveBarrierIfReady(room, members, nowMs);
     }
 
     if (viewers.size === 0) viewersByToken.delete(token);
@@ -146,6 +224,32 @@ function pruneShareState(token: string, nowMs: number) {
 }
 
 function serializeRoom(room: WatchRoom, viewers: Map<string, ViewerEntry>, viewerId: string, nowMs: number) {
+    const roomViewers: ViewerEntry[] = [];
+    for (const v of viewers.values()) {
+        if (v.roomId === room.roomId) roomViewers.push(v);
+    }
+    roomViewers.sort((a, b) => {
+        const ah = a.viewerId === room.hostViewerId ? 1 : 0;
+        const bh = b.viewerId === room.hostViewerId ? 1 : 0;
+        if (bh !== ah) return bh - ah;
+        return a.viewerId.localeCompare(b.viewerId);
+    });
+    const p2pPeers = roomViewers.map(v => v.viewerId);
+    const privilegedViewerIds = Array.from(room.privilegedViewers)
+        .filter(id => id !== room.hostViewerId && p2pPeers.includes(id))
+        .sort();
+    let guestIdx = 0;
+    const viewerProfiles = roomViewers.map(v => {
+        const isH = v.viewerId === room.hostViewerId;
+        if (!isH) guestIdx++;
+        const cleanName = (v.name || "").trim();
+        return {
+            viewerId: v.viewerId,
+            name: cleanName || (isH ? "Anfitrión" : `Espectador ${guestIdx}`),
+            isHost: isH,
+            canControl: isH || room.allowAllControl || room.privilegedViewers.has(v.viewerId)
+        };
+    });
     return {
         roomId: room.roomId,
         expectedTime: Number(computeRoomExpectedTime(room, nowMs).toFixed(3)),
@@ -155,7 +259,13 @@ function serializeRoom(room: WatchRoom, viewers: Map<string, ViewerEntry>, viewe
         lastControllerId: room.lastControllerId,
         allowAllControl: room.allowAllControl,
         isHost: room.hostViewerId === viewerId,
-        members: countRoomMembers(viewers, room.roomId)
+        members: p2pPeers.length,
+        barrierWaiting: room.barrierWaiting,
+        barrierId: room.barrierId,
+        barrierUntilMs: room.barrierUntilMs,
+        p2pPeers,
+        privilegedViewerIds,
+        viewerProfiles
     };
 }
 
@@ -199,6 +309,7 @@ function detachViewerFromRoom(token: string, viewer: ViewerEntry, nowMs: number)
         return;
     }
 
+    room.privilegedViewers.delete(viewer.viewerId);
     if (room.hostViewerId === viewer.viewerId) {
         // Freeze projected baseTime before transferring host ownership
         room.baseTimeSec = computeRoomExpectedTime(room, nowMs);
@@ -267,6 +378,46 @@ export async function handleRoomRoute(
         return;
     }
 
+    const eventsMatch = /^\/room\/([A-Za-z0-9_-]{12,64})\/events$/.exec(parsedUrl.pathname);
+    if (eventsMatch && req.method === "GET") {
+        const token = eventsMatch[1];
+        const share = getShareByToken(token);
+        if (!share || share.status !== "active") {
+            res.writeHead(share?.status === "paused" ? 503 : 404, { ...corsHeaders, "Content-Type": "text/plain" });
+            res.end("Share inactive");
+            return;
+        }
+        const viewerId = parsedUrl.searchParams.get("viewerId") || "";
+        res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*",
+            "X-Accel-Buffering": "no"
+        });
+        const clients = sseClientsByToken.get(token) ?? new Set();
+        sseClientsByToken.set(token, clients);
+        const client = { viewerId, res };
+        clients.add(client);
+
+        const nowMs = Date.now();
+        pruneShareState(token, nowMs);
+        res.write(`event: room\ndata: ${JSON.stringify(buildSnapshot(token, viewerId, nowMs))}\n\n`);
+
+        const keepAlive = setInterval(() => {
+            if (!res.writableEnded && !res.destroyed) {
+                try { res.write(": ping\n\n"); } catch {}
+            }
+        }, 15_000);
+
+        req.on("close", () => {
+            clearInterval(keepAlive);
+            clients.delete(client);
+            if (clients.size === 0) sseClientsByToken.delete(token);
+        });
+        return;
+    }
+
     const match = /^\/room\/([A-Za-z0-9_-]{12,64})$/.exec(parsedUrl.pathname);
     if (!match) {
         res.writeHead(404, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" });
@@ -314,6 +465,15 @@ export async function handleRoomRoute(
 
     const viewerId = body.viewerId;
     const action = typeof body.action === "string" ? body.action : "heartbeat";
+    if (action === "p2p_signal") {
+        const toViewerId = typeof body.toViewerId === "string" ? body.toViewerId : "";
+        if (body.signal !== undefined) {
+            notifyP2pSignalSse(token, viewerId, toViewerId, body.signal);
+        }
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+    }
     const viewers = getViewerMap(token);
     const rooms = getRoomMap(token);
 
@@ -336,12 +496,14 @@ export async function handleRoomRoute(
         return;
     }
 
+    const cleanName = typeof body.viewerName === "string" ? body.viewerName.trim().slice(0, 32) : "";
     let viewer = viewers.get(viewerId);
     if (!viewer) {
-        viewer = { viewerId, lastSeenMs: nowMs, roomId: null };
+        viewer = { viewerId, name: cleanName || undefined, lastSeenMs: nowMs, roomId: null };
         viewers.set(viewerId, viewer);
     } else {
         viewer.lastSeenMs = nowMs;
+        if (cleanName) viewer.name = cleanName;
     }
 
     const reqRoomId = typeof body.roomId === "string" ? body.roomId.trim().toUpperCase() : "";
@@ -371,7 +533,13 @@ export async function handleRoomRoute(
             revision: 1,
             lastControllerId: viewerId,
             allowAllControl: Boolean(body.allowAllControl),
-            createdAtMs: nowMs
+            privilegedViewers: new Set(),
+            createdAtMs: nowMs,
+            barrierId: 0,
+            barrierWaiting: false,
+            barrierUntilMs: 0,
+            barrierResumePaused: false,
+            barrierReady: new Set()
         };
         rooms.set(roomId, room);
         viewer.roomId = roomId;
@@ -394,22 +562,71 @@ export async function handleRoomRoute(
         }
     } else if (action === "leave") {
         detachViewerFromRoom(token, viewer, nowMs);
-    } else if (action === "config") {
+    } else if (action === "config" || action === "toggle_control") {
         const room = viewer.roomId ? rooms.get(viewer.roomId) : undefined;
-        if (room && room.hostViewerId === viewerId && typeof body.allowAllControl === "boolean") {
-            room.allowAllControl = body.allowAllControl;
+        if (room && room.hostViewerId === viewerId) {
+            room.allowAllControl = typeof body.allowAllControl === "boolean" ? body.allowAllControl : !room.allowAllControl;
+            room.updatedAtMs = nowMs;
             room.revision++;
+            room.lastControllerId = viewerId;
+        }
+    } else if (action === "set_viewer_control") {
+        const room = viewer.roomId ? rooms.get(viewer.roomId) : undefined;
+        const target = typeof body.targetViewerId === "string" ? body.targetViewerId.trim() : "";
+        if (room && room.hostViewerId === viewerId && VIEWER_ID_RE.test(target) && target !== room.hostViewerId) {
+            const grant = typeof body.allowControl === "boolean" ? body.allowControl : !room.privilegedViewers.has(target);
+            if (grant) room.privilegedViewers.add(target);
+            else room.privilegedViewers.delete(target);
+            room.updatedAtMs = nowMs;
+            room.revision++;
+            room.lastControllerId = viewerId;
         }
     } else if (action === "sync") {
         const room = viewer.roomId ? rooms.get(viewer.roomId) : undefined;
-        if (room && (room.hostViewerId === viewerId || room.allowAllControl)) {
-            if (typeof body.time === "number") room.baseTimeSec = sanitizeTime(body.time, room.baseTimeSec);
-            if (typeof body.paused === "boolean") room.paused = body.paused;
+        if (room && (room.hostViewerId === viewerId || room.allowAllControl || room.privilegedViewers.has(viewerId))) {
+            const prevExpected = computeRoomExpectedTime(room, nowMs);
+            let isSeek = false;
+            if (typeof body.time === "number") {
+                const cleanT = sanitizeTime(body.time, room.baseTimeSec);
+                if (Math.abs(cleanT - prevExpected) > 0.8) isSeek = true;
+                room.baseTimeSec = cleanT;
+            }
+            const targetPaused = typeof body.paused === "boolean" ? body.paused : room.paused;
             if (typeof body.rate === "number") room.playbackRate = sanitizeRate(body.rate, room.playbackRate);
+            const members = countRoomMembers(viewers, room.roomId);
+            if (isSeek && members > 1 && !targetPaused) {
+                room.barrierId++;
+                room.barrierWaiting = true;
+                room.barrierUntilMs = nowMs + 2500;
+                room.barrierResumePaused = false;
+                room.barrierReady.clear();
+                room.barrierReady.add(viewerId);
+                room.paused = true;
+                const key = `${token}:${room.roomId}`;
+                const oldT = barrierTimersByRoom.get(key);
+                if (oldT) clearTimeout(oldT);
+                barrierTimersByRoom.set(key, setTimeout(() => {
+                    barrierTimersByRoom.delete(key);
+                    const nowTick = Date.now();
+                    if (resolveBarrierIfReady(room, countRoomMembers(viewers, room.roomId), nowTick)) {
+                        notifyRoomSse(token);
+                    }
+                }, 2550));
+            } else {
+                room.barrierWaiting = false;
+                room.barrierReady.clear();
+                room.paused = targetPaused;
+            }
             room.updatedAtMs = nowMs;
             room.lastExplicitSyncAtMs = nowMs;
             room.revision++;
             room.lastControllerId = viewerId;
+        }
+    } else if (action === "ready") {
+        const room = viewer.roomId ? rooms.get(viewer.roomId) : undefined;
+        if (room && room.barrierWaiting && body.barrierId === room.barrierId) {
+            room.barrierReady.add(viewerId);
+            resolveBarrierIfReady(room, countRoomMembers(viewers, room.roomId), nowMs);
         }
     } else if (action === "heartbeat") {
         const room = viewer.roomId ? rooms.get(viewer.roomId) : undefined;
@@ -429,6 +646,9 @@ export async function handleRoomRoute(
         }
     }
 
+    if (action !== "heartbeat") {
+        notifyRoomSse(token);
+    }
     res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(buildSnapshot(token, viewerId, nowMs)));
 }

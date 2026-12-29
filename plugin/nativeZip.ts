@@ -160,6 +160,82 @@ export async function scanDirectoryForZip(folderPath: string): Promise<Directory
     };
 }
 
+export function deduplicateZipEntryName(baseName: string, used: Set<string>): string {
+    const clean = (baseName || "archivo").replace(/[\\/:*?"<>|]/g, "_").trim() || "archivo";
+    const key = clean.toLowerCase();
+    if (!used.has(key)) {
+        used.add(key);
+        return clean;
+    }
+    const dotIdx = clean.lastIndexOf(".");
+    const hasExt = dotIdx > 0 && dotIdx < clean.length - 1;
+    const stem = hasExt ? clean.slice(0, dotIdx) : clean;
+    const ext = hasExt ? clean.slice(dotIdx) : "";
+    let counter = 1;
+    while (counter < 10000) {
+        const candidate = `${stem} (${counter})${ext}`;
+        const candKey = candidate.toLowerCase();
+        if (!used.has(candKey)) {
+            used.add(candKey);
+            return candidate;
+        }
+        counter++;
+    }
+    const fallback = `${stem}_${Date.now()}${ext}`;
+    used.add(fallback.toLowerCase());
+    return fallback;
+}
+
+export async function scanFilesForZip(filePaths: string[]): Promise<DirectoryZipPlan> {
+    const entries: ZipSourceEntry[] = [];
+    const usedNames = new Set<string>();
+
+    for (const rawPath of filePaths) {
+        if (!rawPath) continue;
+        const resolved = path.resolve(rawPath);
+        try {
+            const st = await fs.promises.stat(resolved);
+            if (!st.isFile()) continue;
+            const relPath = deduplicateZipEntryName(path.basename(resolved), usedNames);
+            entries.push({
+                absPath: resolved,
+                relPath,
+                relBytes: Buffer.from(relPath, "utf8"),
+                size: st.size,
+                mtimeMs: st.mtimeMs
+            });
+        } catch {
+            // skip missing or unreadable file
+        }
+    }
+
+    if (entries.length === 0) {
+        throw new Error("No se encontraron archivos válidos para empaquetar.");
+    }
+
+    let totalRawBytes = 0;
+    for (const e of entries) totalRawBytes += e.size;
+    const { totalZipBytes, isZip64 } = computeZipLayout(entries);
+
+    const firstStem = path.basename(entries[0].relPath, path.extname(entries[0].relPath)) || "archivos";
+    const zipFilename = entries.length === 1
+        ? `${firstStem}.zip`
+        : `archivos-${entries.length}.zip`;
+    const folderName = entries.length === 1 ? firstStem : `archivos-${entries.length}`;
+
+    return {
+        folderPath: "",
+        folderName,
+        zipFilename,
+        totalRawBytes,
+        totalZipBytes,
+        isZip64,
+        fileCount: entries.length,
+        sampleFiles: entries.slice(0, 8).map(e => e.relPath),
+        entries
+    };
+}
+
 export function createZipArchiveStream(
     entriesInput: Array<{
         relPath: string;

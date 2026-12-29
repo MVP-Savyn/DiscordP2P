@@ -99,17 +99,21 @@ const vencordGlobalsPlugin = {
         const virtualModules = {
             "@webpack/common": `${lazyHelperCode}
 export const ApplicationAssetUtils = __lazy(() => window.Vencord.Webpack.Common.ApplicationAssetUtils);
+export const ChannelStore = __lazy(() => window.Vencord.Webpack.Common.ChannelStore);
 export const ComponentDispatch = __lazy(() => window.Vencord.Webpack.Common.ComponentDispatch);
+export const Constants = __lazy(() => window.Vencord.Webpack.Common.Constants);
 export const ContextMenuApi = __lazy(() => window.Vencord.Webpack.Common.ContextMenuApi);
 export const DraftStore = __lazy(() => window.Vencord.Webpack.Common.DraftStore);
 export const FluxDispatcher = __lazy(() => window.Vencord.Webpack.Common.FluxDispatcher);
 export const GuildStore = __lazy(() => window.Vencord.Webpack.Common.GuildStore);
 export const Menu = __lazy(() => window.Vencord.Webpack.Common.Menu);
 export const Modal = __lazy(() => window.Vencord.Webpack.Common.Modal);
+export const NavigationRouter = __lazy(() => window.Vencord.Webpack.Common.NavigationRouter);
 export const PermissionsBits = __lazy(() => window.Vencord.Webpack.Common.PermissionsBits);
 export const PermissionStore = __lazy(() => window.Vencord.Webpack.Common.PermissionStore);
 export const React = __lazy(() => window.Vencord.Webpack.Common.React);
 export const ReactDOM = __lazy(() => window.Vencord.Webpack.Common.ReactDOM);
+export const RestAPI = __lazy(() => window.Vencord.Webpack.Common.RestAPI);
 export const createRoot = __fn(() => window.Vencord.Webpack.Common.createRoot);
 export const UploadAttachmentStore = __lazy(() => window.Vencord.Webpack.Common.UploadAttachmentStore);
 export const UploadHandler = __lazy(() => window.Vencord.Webpack.Common.UploadHandler);

@@ -19,6 +19,15 @@ async function ensurePublicP2PReceiverServer(): Promise<number> {
 
     p2pServer = http.createServer((req, res) => {
         const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        if (pathname === "/health") {
+            res.writeHead(200, {
+                "Content-Type": "application/json",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-store"
+            });
+            res.end(JSON.stringify({ ok: true }));
+            return;
+        }
         if (pathname === "/p2p" || pathname === "/") {
             res.writeHead(200, {
                 "Content-Type": "text/html; charset=utf-8",

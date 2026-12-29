@@ -18,7 +18,7 @@ import {
 
 import { controller, formatBytes, usePluginState } from "../controller";
 import { PROVIDER_META } from "../settings";
-import type { ShareProviderId, ShareRecord } from "../types";
+import type { FirewallStatus, ShareProviderId, ShareRecord } from "../types";
 
 const MAX_DL_CYCLE: Array<number | null> = [null, 1, 3, 5, 10];
 const TTL_CYCLE: Array<number | null> = [null, 15, 60, 360, 1440];
@@ -49,24 +49,128 @@ function fmtTtlChip(ttlMin?: number | null): string {
     return `${Math.round(ttlMin / 60)}h`;
 }
 
+function FirewallBanner({ compact }: { compact?: boolean; }) {
+    const [status, setStatus] = useState<FirewallStatus | null>(null);
+    const [busy, setBusy] = useState(false);
+
+    useEffect(() => {
+        let alive = true;
+        void controller.checkFirewallStatus().then(res => {
+            if (alive) setStatus(res);
+        });
+        return () => { alive = false; };
+    }, []);
+
+    if (!status || !status.supported || status.allowed) return null;
+
+    async function handleAllow() {
+        setBusy(true);
+        try {
+            const next = await controller.allowInFirewall();
+            setStatus(next);
+            if (next.allowed) {
+                showToast({ text: "Firewall de Windows configurado para P2P directo", variant: "success" });
+            } else {
+                showToast({ text: "No se concedió el permiso en el Firewall (UAC cancelado)", variant: "critical" });
+            }
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    return (
+        <div className={`vc-dp2p-fw-banner${compact ? " compact" : ""}`}>
+            <span className="vc-dp2p-fw-text">
+                El Firewall de Windows puede bloquear conexiones P2P directas.
+            </span>
+            <button
+                type="button"
+                className="vc-dp2p-fw-btn"
+                disabled={busy}
+                onClick={() => void handleAllow()}
+            >
+                {busy ? "Esperando UAC…" : "Permitir P2P"}
+            </button>
+        </div>
+    );
+}
+
 export function openActiveSharesModal() {
     openModal(modalProps => <ActiveSharesModal modalProps={modalProps} />);
+}
+
+const PROVIDER_ORDER: ShareProviderId[] = ["cloudflare", "webrtc", "pomf2", "gofile", "vikingfile"];
+
+const SECTION_TITLES: Record<ShareProviderId, string> = {
+    cloudflare: "Túnel Cloudflare",
+    webrtc: "WebRTC P2P",
+    pomf2: "Pomf2 (Directo)",
+    gofile: "Gofile",
+    vikingfile: "VikingFile",
+    litterbox: "Litterbox"
+};
+
+function formatCompactFilename(filename: string): string {
+    const trimmed = (filename || "").trim();
+    if (!trimmed) return "archivo";
+    const dotIdx = trimmed.lastIndexOf(".");
+    if (dotIdx > 0 && dotIdx < trimmed.length - 1) {
+        const ext = trimmed.slice(dotIdx + 1);
+        const base = trimmed.slice(0, dotIdx);
+        if (ext.length <= 6) {
+            if (base.length <= 6) return trimmed;
+            return `${base.slice(0, 6)}...${ext}`;
+        }
+    }
+    if (trimmed.length <= 9) return trimmed;
+    return `${trimmed.slice(0, 6)}...`;
+}
+
+function UsersCountIcon() {
+    return (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+    );
+}
+
+interface PopoverFlatItem {
+    key: string;
+    provider: ShareProviderId;
+    filename: string;
+    url?: string;
+    nameState: "idle" | "uploading" | "active";
+    barMode: "solid" | "wave" | "progress" | "empty";
+    progressPct?: number;
+    indeterminate?: boolean;
+    speedBps?: number;
+    connectedCount?: number;
+    deleteTitle: string;
+    onDelete: () => Promise<void>;
 }
 
 export function ActiveSharesPopover({
     anchorEl,
     channelId,
+    onSendPending,
     onClose
 }: {
     anchorEl: HTMLElement | null;
     channelId?: string;
+    onSendPending?: () => void;
     onClose: () => void;
 }) {
     const state = usePluginState();
     const popRef = useRef<HTMLDivElement | null>(null);
     const [coords, setCoords] = useState<{ right: number; bottom: number; } | null>(null);
-    const [busyId, setBusyId] = useState<string | null>(null);
-    const [tunnelBusy, setTunnelBusy] = useState(false);
+    const [busyKey, setBusyKey] = useState<string | null>(null);
+
+    useEffect(() => {
+        void controller.refreshDownloads();
+    }, []);
 
     useLayoutEffect(() => {
         if (!anchorEl) {
@@ -76,8 +180,8 @@ export function ActiveSharesPopover({
         const update = () => {
             const rect = anchorEl.getBoundingClientRect();
             setCoords({
-                right: Math.max(12, window.innerWidth - rect.right),
-                bottom: Math.max(56, window.innerHeight - rect.top + 8)
+                right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+                bottom: Math.max(56, Math.round(window.innerHeight - rect.top + 10))
             });
         };
         update();
@@ -106,209 +210,310 @@ export function ActiveSharesPopover({
 
     if (!coords) return null;
 
-    const visibleShares = state.shares.filter(s => s.status !== "revoked").slice(0, 8);
+    const grouped = new Map<ShareProviderId, PopoverFlatItem[]>();
+    for (const p of PROVIDER_ORDER) grouped.set(p, []);
 
-    async function toggleTunnel() {
-        setTunnelBusy(true);
-        try {
-            if (!state.tunnel.cloudflaredInstalled) {
-                await controller.installCloudflared();
-                showToast({ text: "cloudflared instalado", variant: "success" });
-            } else if (state.tunnel.running) {
-                await controller.regenerateTunnel();
-                showToast({ text: "URL del túnel regenerada", variant: "success" });
-            } else {
-                await controller.ensureTunnelStarted();
-                showToast({ text: "Túnel Cloudflare activo", variant: "success" });
+    for (const up of state.activeUploads) {
+        if (up.stage === "done" || up.stage === "error") continue;
+        const list = grouped.get(up.provider);
+        if (!list) continue;
+        const pct = up.total > 0 ? Math.min(100, Math.max(0, Math.round((up.loaded / up.total) * 100))) : 0;
+        list.push({
+            key: `up-${up.taskId}`,
+            provider: up.provider,
+            filename: up.filename,
+            nameState: "uploading",
+            barMode: "progress",
+            progressPct: pct,
+            indeterminate: up.stage === "preparing" || up.stage === "finalizing",
+            speedBps: up.speedBps,
+            deleteTitle: "Cancelar subida",
+            onDelete: async () => {
+                await controller.cancelUpload(up.taskId);
             }
-        } catch (err: any) {
-            showToast({ text: err?.message || "Error con el túnel", variant: "critical" });
-        } finally {
-            setTunnelBusy(false);
-        }
+        });
     }
+
+    for (const share of state.shares) {
+        if (share.status === "revoked" || share.url === "pending://bridge") continue;
+        const list = grouped.get(share.provider);
+        if (!list) continue;
+        const isCloud = share.provider === "gofile" || share.provider === "litterbox" || share.provider === "vikingfile" || share.provider === "pomf2";
+        const isCloudflare = share.provider === "cloudflare";
+        const isActivelyShared = isCloud
+            ? share.status === "active"
+            : share.status === "active" && (!isCloudflare || state.tunnel.running);
+        const speed = state.speedByShareId[share.id] || 0;
+        const connectedCount = !isCloud
+            ? Math.max(share.activeDownloaders || 0, share.viewersCount || 0)
+            : undefined;
+        const hasLiveFlow = !isCloud && isActivelyShared && ((connectedCount ?? 0) > 0 || speed > 0);
+
+        let nameState: PopoverFlatItem["nameState"] = "idle";
+        if (share.status === "uploading") nameState = "uploading";
+        else if (isActivelyShared) nameState = "active";
+
+        let barMode: PopoverFlatItem["barMode"] = "empty";
+        if (isCloud) {
+            if (share.status === "active") barMode = "solid";
+            else if (share.status === "uploading") barMode = "progress";
+        } else if (hasLiveFlow) {
+            barMode = "wave";
+        } else if (isActivelyShared) {
+            barMode = "solid";
+        }
+
+        list.push({
+            key: `sh-${share.id}`,
+            provider: share.provider,
+            filename: share.filename,
+            url: share.url,
+            nameState,
+            barMode,
+            indeterminate: share.status === "uploading",
+            speedBps: speed,
+            connectedCount,
+            deleteTitle: isCloud
+                ? (share.provider === "gofile" ? "Borrar de Gofile y quitar de la lista" : "Quitar de la lista (el enlace en chat se conserva)")
+                : "Cortar flujo y borrar mensaje del chat",
+            onDelete: async () => {
+                await controller.setShareStatus(share.id, "revoked");
+            }
+        });
+    }
+
+    const sections = PROVIDER_ORDER
+        .map(provider => ({ provider, items: grouped.get(provider) ?? [] }))
+        .filter(sec => sec.items.length > 0);
+
+    const pendingCount = channelId ? (state.pendingByChannel[channelId]?.length ?? 0) : 0;
+    const activeDownloads = state.downloads.filter(d => d.stage === "downloading" || d.stage === "probing" || d.stage === "paused");
+    const isEmpty = sections.length === 0 && activeDownloads.length === 0;
 
     return ReactDOM.createPortal(
         <div
             ref={popRef}
-            className="vc-dp2p-quick-pop"
+            className={`vc-dp2p-quick-pop${isEmpty ? " is-menu" : ""}`}
             style={{ right: `${coords.right}px`, bottom: `${coords.bottom}px` }}
         >
-            <div className="vc-dp2p-quick-head">
-                <div className="vc-dp2p-quick-title-wrap">
-                    <span className={`vc-dp2p-quick-dot ${state.tunnel.running ? "ok" : "off"}`} />
-                    <span className="vc-dp2p-quick-title">
-                        {state.tunnel.running ? "Túnel activo" : "Túnel detenido"}
-                    </span>
-                </div>
-                <div className="vc-dp2p-quick-head-btns">
+            <FirewallBanner compact />
+            {isEmpty ? (
+                <div className="vc-dp2p-quick-menu">
+                    {channelId && (
+                        <>
+                            <button
+                                type="button"
+                                className="vc-dp2p-quick-menu-item"
+                                onClick={async () => {
+                                    onClose();
+                                    const picked = await controller.pickFiles();
+                                    if (picked.length) controller.addPendingFiles(channelId, picked);
+                                }}
+                            >
+                                Añadir archivo(s) a la cola
+                            </button>
+                            <button
+                                type="button"
+                                className="vc-dp2p-quick-menu-item"
+                                onClick={async () => {
+                                    onClose();
+                                    const zipEntry = await controller.pickFilesAsZip();
+                                    if (zipEntry) controller.addPendingFiles(channelId, [zipEntry]);
+                                }}
+                            >
+                                Añadir archivos como .zip
+                            </button>
+                            <button
+                                type="button"
+                                className="vc-dp2p-quick-menu-item"
+                                onClick={async () => {
+                                    onClose();
+                                    const folder = await controller.pickFolder();
+                                    if (folder) controller.addPendingFiles(channelId, [folder]);
+                                }}
+                            >
+                                Añadir carpeta como .zip
+                            </button>
+                            {pendingCount > 0 && (
+                                <>
+                                    <div className="vc-dp2p-quick-menu-sep" />
+                                    <button
+                                        type="button"
+                                        className="vc-dp2p-quick-menu-item"
+                                        onClick={() => {
+                                            onClose();
+                                            onSendPending?.();
+                                        }}
+                                    >
+                                        Enviar ahora ({pendingCount})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="vc-dp2p-quick-menu-item danger"
+                                        onClick={() => {
+                                            controller.clearPendingFiles(channelId);
+                                            onClose();
+                                        }}
+                                    >
+                                        Vaciar cola
+                                    </button>
+                                </>
+                            )}
+                            <div className="vc-dp2p-quick-menu-sep" />
+                        </>
+                    )}
                     <button
                         type="button"
-                        className="vc-dp2p-quick-mini-btn"
-                        disabled={tunnelBusy}
-                        onClick={() => void toggleTunnel()}
-                    >
-                        {!state.tunnel.cloudflaredInstalled
-                            ? "Instalar"
-                            : state.tunnel.running
-                                ? "Nueva URL"
-                                : "Iniciar"}
-                    </button>
-                    <button
-                        type="button"
-                        className="vc-dp2p-quick-mini-btn primary"
+                        className="vc-dp2p-quick-menu-item"
                         onClick={() => {
                             onClose();
                             openActiveSharesModal();
                         }}
                     >
-                        Panel completo
+                        Abrir panel completo
                     </button>
                 </div>
-            </div>
-
-            {channelId && (
-                <div className="vc-dp2p-quick-actions-top">
-                    <button
-                        type="button"
-                        className="vc-dp2p-quick-top-btn"
-                        onClick={async () => {
-                            const picked = await controller.pickFiles();
-                            if (picked.length) {
-                                controller.addPendingFiles(channelId, picked);
-                                onClose();
-                            }
-                        }}
-                    >
-                        + Archivo(s)
-                    </button>
-                    <button
-                        type="button"
-                        className="vc-dp2p-quick-top-btn"
-                        onClick={async () => {
-                            const folder = await controller.pickFolder();
-                            if (folder) {
-                                controller.addPendingFiles(channelId, [folder]);
-                                onClose();
-                            }
-                        }}
-                    >
-                        + Carpeta (.zip)
-                    </button>
-                </div>
-            )}
-
-            {visibleShares.length > 0 && (
+            ) : (
                 <div className="vc-dp2p-quick-list">
-                    {visibleShares.map(share => {
-                        const isLocal = share.provider === "cloudflare" || share.provider === "webrtc";
-                        const spd = state.speedByShareId[share.id] || 0;
-                        const rem = fmtRemaining(share.expiresAt);
+                    {sections.map(sec => {
+                        const isLiveSection = sec.provider === "cloudflare" || sec.provider === "webrtc";
+                        const sectionPeers = isLiveSection
+                            ? sec.items.reduce((acc, it) => acc + (it.connectedCount || 0), 0)
+                            : null;
                         return (
-                            <div key={share.id} className="vc-dp2p-quick-row">
-                                <div className="vc-dp2p-quick-row-main">
-                                    <div className="vc-dp2p-quick-row-name" title={share.filename}>
-                                        {share.filename}
-                                    </div>
-                                    <div className="vc-dp2p-quick-badges">
-                                        <span>{formatBytes(share.size)}</span>
-                                        <span>{PROVIDER_META[share.provider]?.name}</span>
-                                        {spd > 0 && (
-                                            <span className="vc-dp2p-badge-speed">{formatBytes(spd)}/s</span>
-                                        )}
-                                        {isLocal && (
-                                            <span>
-                                                {share.downloadsCount}
-                                                {share.maxDownloads ? `/${share.maxDownloads}` : ""} dl
-                                            </span>
-                                        )}
-                                        {share.hasPin && <span className="vc-dp2p-badge-pin">PIN</span>}
-                                        {rem && <span className="vc-dp2p-badge-ttl">{rem}</span>}
-                                    </div>
-                                </div>
-                                <div className="vc-dp2p-quick-row-btns">
-                                    <button
-                                        type="button"
-                                        className="vc-dp2p-quick-mini-btn primary"
-                                        title="Copiar enlace"
-                                        onClick={() => void copyWithToast(share.url, "Enlace copiado")}
+                        <div key={sec.provider} className="vc-dp2p-quick-section">
+                            <div className="vc-dp2p-quick-sec-head">
+                                <span className="vc-dp2p-quick-sec-dot" />
+                                <span className="vc-dp2p-quick-sec-title">{SECTION_TITLES[sec.provider]}</span>
+                                {sectionPeers !== null && (
+                                    <span
+                                        className={`vc-dp2p-sec-peers${sectionPeers > 0 ? " has-peers" : ""}`}
+                                        title={`Personas conectadas en ${SECTION_TITLES[sec.provider]}: ${sectionPeers}`}
                                     >
-                                        Copiar
-                                    </button>
-                                    {isLocal && (
-                                        <>
-                                            <button
-                                                type="button"
-                                                className="vc-dp2p-quick-mini-btn"
-                                                disabled={busyId === share.id}
-                                                title={share.status === "paused" ? "Reanudar" : "Pausar"}
-                                                onClick={async () => {
-                                                    setBusyId(share.id);
-                                                    try {
-                                                        await controller.setShareStatus(share.id, share.status === "paused" ? "active" : "paused");
-                                                    } finally {
-                                                        setBusyId(null);
-                                                    }
-                                                }}
-                                            >
-                                                {share.status === "paused" ? "Reanudar" : "Pausar"}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="vc-dp2p-quick-mini-btn"
-                                                disabled={busyId === share.id}
-                                                title="Cambiar límite de descargas"
-                                                onClick={async () => {
-                                                    setBusyId(share.id);
-                                                    try {
-                                                        const nextMax = nextCycleValue(MAX_DL_CYCLE, share.maxDownloads);
-                                                        await controller.updateSharePolicy(share.id, { maxDownloads: nextMax });
-                                                    } finally {
-                                                        setBusyId(null);
-                                                    }
-                                                }}
-                                            >
-                                                {share.maxDownloads ? `${share.maxDownloads}x` : "∞x"}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="vc-dp2p-quick-mini-btn"
-                                                disabled={busyId === share.id}
-                                                title="Cambiar caducidad"
-                                                onClick={async () => {
-                                                    setBusyId(share.id);
-                                                    try {
-                                                        const curMins = share.expiresAt ? Math.max(1, Math.round((share.expiresAt - Date.now()) / 60_000)) : null;
-                                                        const nextTtl = nextCycleValue(TTL_CYCLE, curMins);
-                                                        await controller.updateSharePolicy(share.id, {
-                                                            expiresAt: nextTtl ? Date.now() + nextTtl * 60_000 : null
-                                                        });
-                                                    } finally {
-                                                        setBusyId(null);
-                                                    }
-                                                }}
-                                            >
-                                                {rem || "∞h"}
-                                            </button>
-                                        </>
+                                        <UsersCountIcon />
+                                        <span>{sectionPeers}</span>
+                                    </span>
+                                )}
+                                <span className="vc-dp2p-quick-sec-line" />
+                            </div>
+                            {sec.items.map(item => (
+                                <div key={item.key} className="vc-dp2p-flat-row">
+                                    <span
+                                        className={`vc-dp2p-flat-name is-${item.nameState}${item.url ? " clickable" : ""}`}
+                                        title={item.url ? `${item.filename} (clic para copiar enlace)` : item.filename}
+                                        onClick={() => {
+                                            if (item.url) void copyWithToast(item.url, "Enlace copiado");
+                                        }}
+                                    >
+                                        {formatCompactFilename(item.filename)}
+                                    </span>
+
+                                    <div
+                                        className="vc-dp2p-flat-bar-wrap"
+                                        title={
+                                            item.barMode === "wave" && item.speedBps
+                                                ? `Enviando (${formatBytes(item.speedBps)}/s)`
+                                                : item.barMode === "progress" && typeof item.progressPct === "number"
+                                                    ? `Subiendo: ${item.progressPct}%`
+                                                    : undefined
+                                        }
+                                    >
+                                        {item.barMode === "wave" ? (
+                                            <div className="vc-dp2p-flat-wave" aria-label="Flujo de datos activo">
+                                                <svg
+                                                    className="vc-dp2p-flat-wave-svg"
+                                                    viewBox="0 0 160 14"
+                                                    preserveAspectRatio="none"
+                                                >
+                                                    <path
+                                                        className="vc-dp2p-flat-wave-path"
+                                                        d="M0 7 Q 5 1, 10 7 T 20 7 T 30 7 T 40 7 T 50 7 T 60 7 T 70 7 T 80 7 T 90 7 T 100 7 T 110 7 T 120 7 T 130 7 T 140 7 T 150 7 T 160 7"
+                                                    />
+                                                </svg>
+                                            </div>
+                                        ) : (
+                                            <div className="vc-dp2p-flat-bar-track">
+                                                {item.barMode === "solid" && (
+                                                    <div className="vc-dp2p-flat-bar-fill full" />
+                                                )}
+                                                {item.barMode === "progress" && (
+                                                    <div
+                                                        className={`vc-dp2p-flat-bar-fill${item.indeterminate ? " indeterminate" : ""}`}
+                                                        style={item.indeterminate ? undefined : { width: `${item.progressPct ?? 0}%` }}
+                                                    />
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {typeof item.connectedCount === "number" && (
+                                        <span
+                                            className={`vc-dp2p-flat-peers${item.connectedCount > 0 ? " has-peers" : ""}`}
+                                            title={`Personas conectadas a este archivo: ${item.connectedCount}`}
+                                        >
+                                            <UsersCountIcon />
+                                            <span>{item.connectedCount}</span>
+                                        </span>
                                     )}
+
                                     <button
                                         type="button"
-                                        className="vc-dp2p-quick-mini-btn danger"
-                                        disabled={busyId === share.id}
-                                        title="Revocar"
+                                        className="vc-dp2p-flat-del"
+                                        disabled={busyKey === item.key}
+                                        title={item.deleteTitle}
+                                        aria-label={item.deleteTitle}
                                         onClick={async () => {
-                                            setBusyId(share.id);
+                                            setBusyKey(item.key);
                                             try {
-                                                await controller.setShareStatus(share.id, "revoked");
+                                                await item.onDelete();
                                             } finally {
-                                                setBusyId(null);
+                                                setBusyKey(null);
                                             }
                                         }}
                                     >
                                         ×
                                     </button>
                                 </div>
+                            ))}
+                        </div>
+                        );
+                    })}
+                </div>
+            )}
+            {activeDownloads.length > 0 && (
+                <div className="vc-dp2p-flat-section" style={{ marginTop: sections.length > 0 ? 10 : 0 }}>
+                    <div className="vc-dp2p-flat-header">
+                        <span className="vc-dp2p-flat-dot" />
+                        <span className="vc-dp2p-flat-title">Descargas</span>
+                        <span className="vc-dp2p-flat-line" />
+                    </div>
+                    {activeDownloads.map(dl => {
+                        const pct = dl.total > 0 ? Math.min(100, Math.round((dl.loaded / dl.total) * 100)) : 0;
+                        return (
+                            <div key={dl.taskId} className="vc-dp2p-flat-row">
+                                <span
+                                    className={`vc-dp2p-flat-name ${dl.stage === "paused" ? "idle" : "uploading"}`}
+                                    title={`${dl.filename} • ${dl.threads} hilos`}
+                                >
+                                    {formatCompactFilename(dl.filename)}
+                                </span>
+                                <div className="vc-dp2p-flat-bar-wrap" title={`${pct}% • ${dl.speedBps > 0 ? `${formatBytes(dl.speedBps)}/s` : dl.stage}`}>
+                                    <div className="vc-dp2p-flat-bar-track">
+                                        <div
+                                            className={`vc-dp2p-flat-bar-fill${dl.stage === "probing" ? " indeterminate" : ""}`}
+                                            style={dl.stage === "probing" ? undefined : { width: `${pct}%` }}
+                                        />
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    className="vc-dp2p-flat-del"
+                                    title="Cancelar descarga"
+                                    aria-label="Cancelar descarga"
+                                    onClick={() => void controller.cancelDownload(dl.taskId)}
+                                >
+                                    ×
+                                </button>
                             </div>
                         );
                     })}
@@ -323,6 +528,33 @@ function ActiveSharesModal({ modalProps }: { modalProps: RenderModalProps; }) {
     const state = usePluginState();
     const [busyId, setBusyId] = useState<string | null>(null);
     const [tunnelBusy, setTunnelBusy] = useState(false);
+    const [dlUrlInput, setDlUrlInput] = useState("");
+    const [dlStarting, setDlStarting] = useState(false);
+
+    useEffect(() => {
+        void controller.refreshDownloads();
+    }, []);
+
+    async function handleQuickDownload(e: React.FormEvent) {
+        e.preventDefault();
+        const url = dlUrlInput.trim();
+        if (!url || dlStarting) return;
+        setDlStarting(true);
+        try {
+            if (/^https?:\/\/(?:[a-z0-9-]+\.)?gofile\.io\//i.test(url)) {
+                await controller.openGofileDownload(url);
+            } else if (/^https?:\/\/(?:[a-z0-9-]+\.)?(?:vikingfile\.com|vik1ngf1le\.online)\//i.test(url)) {
+                await controller.openVikingFileDownload(url);
+            } else {
+                await controller.startDownload({ url, threads: 6 });
+            }
+            setDlUrlInput("");
+        } catch (err: any) {
+            showToast({ text: err?.message || "No se pudo iniciar la descarga", variant: "critical" });
+        } finally {
+            setDlStarting(false);
+        }
+    }
 
     async function handleStartTunnel() {
         setTunnelBusy(true);
@@ -374,7 +606,7 @@ function ActiveSharesModal({ modalProps }: { modalProps: RenderModalProps; }) {
         e.preventDefault();
         e.stopPropagation();
         const channelId = getCurrentChannel()?.id;
-        const providers: ShareProviderId[] = ["cloudflare", "webrtc", "litterbox", "gofile"];
+        const providers: ShareProviderId[] = ["cloudflare", "webrtc", "pomf2", "gofile", "vikingfile"];
 
         ContextMenuApi.openContextMenu(e, () => (
             <Menu.Menu
@@ -410,6 +642,22 @@ function ActiveSharesModal({ modalProps }: { modalProps: RenderModalProps; }) {
             {...modalProps}
             title="DiscordP2P — Envíos activos y Túnel"
             actions={[
+                {
+                    text: "Añadir archivos (.zip)",
+                    variant: "secondary",
+                    onClick: async () => {
+                        const ch = getCurrentChannel();
+                        if (!ch) {
+                            showToast({ text: "Abre un canal de texto primero", variant: "critical" });
+                            return;
+                        }
+                        const zipEntry = await controller.pickFilesAsZip();
+                        if (zipEntry) {
+                            controller.addPendingFiles(ch.id, [zipEntry]);
+                            modalProps.onClose();
+                        }
+                    }
+                },
                 {
                     text: "Añadir carpeta (.zip)",
                     variant: "secondary",
@@ -450,6 +698,7 @@ function ActiveSharesModal({ modalProps }: { modalProps: RenderModalProps; }) {
             ]}
         >
             <div className="vc-dp2p-modal">
+                <FirewallBanner />
                 <div className="vc-dp2p-status-bar">
                     <div className="vc-dp2p-file-info">
                         <div className="vc-dp2p-row-actions">
@@ -616,6 +865,84 @@ function ActiveSharesModal({ modalProps }: { modalProps: RenderModalProps; }) {
                         })}
                     </div>
                 )}
+
+                <div className="vc-dp2p-dl-box">
+                    <div className="vc-dp2p-section-label">Descarga directa multi-hilo (Pomf2 / Cloudflare / Gofile / VikingFile)</div>
+                    <form className="vc-dp2p-dl-form" onSubmit={e => void handleQuickDownload(e)}>
+                        <input
+                            type="url"
+                            className="vc-dp2p-dl-input"
+                            placeholder="Pega un enlace de Pomf2, Cloudflare, Gofile o VikingFile..."
+                            value={dlUrlInput}
+                            onChange={e => setDlUrlInput(e.target.value)}
+                        />
+                        <Button size="xs" variant="primary" type="submit" disabled={dlStarting || !dlUrlInput.trim()}>
+                            {dlStarting ? "Iniciando..." : "Descargar"}
+                        </Button>
+                    </form>
+                    {state.downloads.length > 0 && (
+                        <div className="vc-dp2p-dl-list">
+                            {state.downloads.map(dl => {
+                                const pct = dl.total > 0 ? Math.min(100, Math.round((dl.loaded / dl.total) * 100)) : 0;
+                                const isActive = dl.stage === "downloading" || dl.stage === "probing";
+                                const isPaused = dl.stage === "paused";
+                                const isDone = dl.stage === "done";
+                                return (
+                                    <div key={dl.taskId} className="vc-dp2p-dl-item">
+                                        <div className="vc-dp2p-dl-head">
+                                            <span className="vc-dp2p-file-name" title={dl.filename}>{dl.filename}</span>
+                                            <span className="vc-dp2p-pill">
+                                                {dl.threads} {dl.threads === 1 ? "hilo" : "hilos"}
+                                            </span>
+                                        </div>
+                                        <div className="vc-dp2p-dl-bar">
+                                            <div
+                                                className={`vc-dp2p-dl-fill${isDone ? " done" : dl.stage === "error" ? " err" : ""}`}
+                                                style={{ width: `${isDone ? 100 : pct}%` }}
+                                            />
+                                        </div>
+                                        <div className="vc-dp2p-dl-foot">
+                                            <span className="vc-dp2p-file-meta">
+                                                {isDone
+                                                    ? `Completado (${formatBytes(dl.loaded)})`
+                                                    : dl.stage === "error"
+                                                        ? `Error: ${dl.error || "fallo de red"}`
+                                                        : `${pct}% • ${formatBytes(dl.loaded)}${dl.total > 0 ? ` / ${formatBytes(dl.total)}` : ""}${dl.speedBps > 0 ? ` • ${formatBytes(dl.speedBps)}/s` : ""}${isPaused ? " • Pausado" : ""}`}
+                                            </span>
+                                            <div className="vc-dp2p-row-actions">
+                                                {isActive && (
+                                                    <Button size="xs" variant="secondary" onClick={() => void controller.pauseDownload(dl.taskId)}>
+                                                        Pausar
+                                                    </Button>
+                                                )}
+                                                {(isPaused || dl.stage === "error") && (
+                                                    <Button size="xs" variant="primary" onClick={() => void controller.resumeDownload(dl.taskId)}>
+                                                        Reanudar
+                                                    </Button>
+                                                )}
+                                                {isDone && (
+                                                    <Button size="xs" variant="secondary" onClick={() => void controller.revealDownloadedFile(dl.savePath)}>
+                                                        Mostrar en carpeta
+                                                    </Button>
+                                                )}
+                                                {!isDone && (
+                                                    <Button size="xs" variant="dangerSecondary" onClick={() => void controller.cancelDownload(dl.taskId)}>
+                                                        Cancelar
+                                                    </Button>
+                                                )}
+                                                {(isDone || dl.stage === "error" || dl.stage === "cancelled") && (
+                                                    <Button size="xs" variant="secondary" onClick={() => void controller.dismissDownload(dl.taskId)}>
+                                                        Quitar
+                                                    </Button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
             </div>
         </Modal>
     );

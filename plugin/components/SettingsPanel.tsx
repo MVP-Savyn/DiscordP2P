@@ -5,10 +5,11 @@ import { Card } from "@components/Card";
 import { Heading } from "@components/Heading";
 import { Paragraph } from "@components/Paragraph";
 import { Margins } from "@utils/margins";
-import { showToast, useState } from "@webpack/common";
+import { showToast, useEffect, useState } from "@webpack/common";
 
-import { controller, Native, usePluginState } from "../controller";
+import { controller, usePluginState } from "../controller";
 import { FIXED_RPC_CLIENT_ID, settings } from "../settings";
+import type { FirewallStatus } from "../types";
 import { openActiveSharesModal } from "./ActiveSharesModal";
 
 const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame");
@@ -16,8 +17,31 @@ const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame")
 export function SettingsPanel() {
     const state = usePluginState();
     const [busy, setBusy] = useState(false);
-    const [checkingUpdate, setCheckingUpdate] = useState(false);
-    const [availableUpdate, setAvailableUpdate] = useState<{ latestVersion: string; installerUrl: string; releaseUrl: string; } | null>(null);
+    const [fwStatus, setFwStatus] = useState<FirewallStatus | null>(null);
+    const [fwBusy, setFwBusy] = useState(false);
+
+    useEffect(() => {
+        let alive = true;
+        void controller.checkFirewallStatus().then(res => {
+            if (alive) setFwStatus(res);
+        });
+        return () => { alive = false; };
+    }, []);
+
+    async function handleAllowFirewall() {
+        setFwBusy(true);
+        try {
+            const next = await controller.allowInFirewall();
+            setFwStatus(next);
+            if (next.allowed) {
+                showToast({ text: "Firewall de Windows configurado para P2P directo", variant: "success" });
+            } else {
+                showToast({ text: "No se concedió el permiso en el Firewall (UAC cancelado)", variant: "critical" });
+            }
+        } finally {
+            setFwBusy(false);
+        }
+    }
     const { enableRichPresence } = settings.use(["enableRichPresence"]);
     const gameActivityEnabled = ShowCurrentGame?.useSetting?.() ?? true;
 
@@ -60,54 +84,11 @@ export function SettingsPanel() {
         }
     }
 
-    async function handleCheckUpdate() {
-        setCheckingUpdate(true);
-        try {
-            const res = await Native.checkForUpdates();
-            if (res.error) {
-                showToast({ text: `No se pudo comprobar actualizaciones: ${res.error}`, variant: "critical" });
-            } else if (res.hasUpdate) {
-                setAvailableUpdate({
-                    latestVersion: res.latestVersion,
-                    installerUrl: res.installerUrl,
-                    releaseUrl: res.releaseUrl
-                });
-                showToast({ text: `Nueva versión disponible: v${res.latestVersion}`, variant: "success" });
-            } else {
-                setAvailableUpdate(null);
-                showToast({ text: `DiscordP2P está al día (v${res.currentVersion})`, variant: "success" });
-            }
-        } catch (err: any) {
-            showToast({ text: err?.message || "Error comprobando actualizaciones", variant: "critical" });
-        } finally {
-            setCheckingUpdate(false);
-        }
-    }
-
-    async function handleRunUpdater() {
-        if (!availableUpdate) return;
-        setCheckingUpdate(true);
-        try {
-            showToast({ text: "Descargando instalador de actualización..." });
-            const r = await Native.runUpdater(availableUpdate.installerUrl, availableUpdate.releaseUrl);
-            showToast({
-                text: r.launched
-                    ? "Instalador abierto. Completa la actualización en la ventana."
-                    : "Se abrió la página de descarga en tu navegador.",
-                variant: "success"
-            });
-        } catch (err: any) {
-            showToast({ text: err?.message || "No se pudo lanzar el actualizador", variant: "critical" });
-        } finally {
-            setCheckingUpdate(false);
-        }
-    }
-
     return (
         <Card variant="normal" defaultPadding className={Margins.bottom16}>
             <Heading>Estado de DiscordP2P</Heading>
             <Paragraph className={Margins.top8} style={{ color: "var(--text-muted)" }}>
-                100% gratuito sin tarjetas ni servidores de pago: usa Cloudflare Tunnel (oculta tu IP y caduca al reiniciar), Litterbox, Gofile o WebRTC P2P directo.
+                100% gratuito sin tarjetas ni servidores de pago: usa Cloudflare Tunnel (oculta tu IP y caduca al reiniciar), Pomf2 (vídeo directo), Gofile, VikingFile o WebRTC P2P directo.
             </Paragraph>
 
             <div className="vc-dp2p-row-actions" style={{ marginTop: 12 }}>
@@ -117,6 +98,11 @@ export function SettingsPanel() {
                 <span className={`vc-dp2p-pill ${state.tunnel.running ? "vc-dp2p-pill-ok" : "vc-dp2p-pill-warn"}`}>
                     Túnel: {state.tunnel.running ? state.tunnel.publicUrl : "Detenido"}
                 </span>
+                {fwStatus?.supported && fwStatus.allowed && (
+                    <span className="vc-dp2p-pill vc-dp2p-pill-ok">
+                        Firewall P2P: Permitido ✓
+                    </span>
+                )}
             </div>
 
             <div className="vc-dp2p-row-actions" style={{ marginTop: 12 }}>
@@ -130,19 +116,15 @@ export function SettingsPanel() {
                     </Button>
                 )}
 
-                {state.shares.filter(s => s.status === "active" || s.status === "paused").length > 0 && (
-                    <Button size="small" variant="secondary" onClick={openActiveSharesModal}>
-                        Envíos activos ({state.shares.filter(s => s.status === "active" || s.status === "paused").length})
+                {fwStatus?.supported && !fwStatus.allowed && (
+                    <Button size="small" variant="primary" onClick={handleAllowFirewall} disabled={fwBusy}>
+                        {fwBusy ? "Esperando UAC…" : "Permitir en Firewall (P2P)"}
                     </Button>
                 )}
 
-                {availableUpdate ? (
-                    <Button size="small" variant="primary" onClick={handleRunUpdater} disabled={checkingUpdate}>
-                        Actualizar a v{availableUpdate.latestVersion}
-                    </Button>
-                ) : (
-                    <Button size="small" variant="secondary" onClick={handleCheckUpdate} disabled={checkingUpdate}>
-                        {checkingUpdate ? "Comprobando..." : "Buscar actualizaciones"}
+                {state.shares.filter(s => s.status === "active" || s.status === "paused").length > 0 && (
+                    <Button size="small" variant="secondary" onClick={openActiveSharesModal}>
+                        Envíos activos ({state.shares.filter(s => s.status === "active" || s.status === "paused").length})
                     </Button>
                 )}
             </div>

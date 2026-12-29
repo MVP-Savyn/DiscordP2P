@@ -1,4 +1,4 @@
-export type ShareProviderId = "cloudflare" | "litterbox" | "gofile" | "webrtc";
+export type ShareProviderId = "cloudflare" | "litterbox" | "gofile" | "vikingfile" | "pomf2" | "webrtc";
 
 export type LitterboxExpiry = "1h" | "12h" | "24h" | "72h";
 
@@ -30,6 +30,7 @@ export interface ShareRecord {
     lastModified?: number;
     filePath?: string;
     folderPath?: string;
+    filePaths?: string[];
     fileCount?: number;
     sampleFiles?: string[];
     webFolderEntries?: WebFolderEntryMeta[];
@@ -44,12 +45,16 @@ export interface ShareRecord {
     bytesServed: number;
     downloadsCount: number;
     activeDownloaders: number;
+    viewersCount?: number;
+    cloudDeleteToken?: string;
+    cloudContentId?: string;
     status: "active" | "uploading" | "paused" | "revoked" | "error";
     error?: string;
 }
 
 export interface TunnelState {
     running: boolean;
+    verified?: boolean;
     mode: "quick" | "named" | "stopped";
     publicUrl: string | null;
     localPort: number | null;
@@ -61,6 +66,7 @@ export interface TunnelState {
 
 export interface UploadProgress {
     taskId: string;
+    channelId?: string;
     provider: ShareProviderId;
     filename: string;
     loaded: number;
@@ -74,6 +80,7 @@ export interface UploadProgress {
 export interface PickedNativeFile {
     filePath?: string;
     folderPath?: string;
+    filePaths?: string[];
     filename: string;
     size: number;
     mimeType: string;
@@ -108,6 +115,11 @@ export interface TmdbMediaInfo {
     episode?: number | null;
 }
 
+export interface FirewallStatus {
+    supported: boolean;
+    allowed: boolean;
+}
+
 export interface BrowserRpcState {
     sessionId: string;
     title: string;
@@ -121,4 +133,33 @@ export interface BrowserRpcState {
     partyMembers: number;
     viewers: number;
     updatedAtMs: number;
+}
+
+export type DownloadStage = "probing" | "downloading" | "paused" | "done" | "error" | "cancelled";
+
+export interface DownloadTask {
+    taskId: string;
+    provider: ShareProviderId | "direct";
+    url: string;
+    filename: string;
+    savePath: string;
+    loaded: number;
+    total: number;
+    speedBps: number;
+    threads: number;
+    supportsRanges: boolean;
+    stage: DownloadStage;
+    error?: string;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export interface DownloadStartInput {
+    url: string;
+    filename?: string;
+    provider?: ShareProviderId | "direct";
+    headers?: Record<string, string>;
+    threads?: number;
+    savePath?: string;
+    askLocation?: boolean;
 }

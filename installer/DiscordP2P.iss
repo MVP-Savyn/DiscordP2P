@@ -6,13 +6,11 @@
 ;       2. Instalar o actualizar Equicord + DiscordP2P
 ;       3. Solo parchear / anadir el plugin Add-on sobre Vencord o Equicord (sin sustituirlo)
 ;       4. Parche minimo en Discord (unicamente DiscordP2P, sin plugins extra)
-;       5. App Independiente en 2o plano (Sin parchear Discord - System Tray Rust ~3,8 MB)
 
 #define MyAppName "DiscordP2P"
-#define MyAppVersion "2.7.0"
+#define MyAppVersion "2.8.0"
 #define MyAppPublisher "MVP-Savyn"
 #define MyAppURL "https://mvp-savyn.github.io/DiscordP2P/"
-#define MyAppExeName "DiscordP2P-Standalone.exe"
 
 [Setup]
 AppId={{B48C7E2D-9C41-4F7E-9A72-5E1A8D3C2091}
@@ -62,8 +60,6 @@ Name: "vencord"; Description: "1. Instalar o actualizar Vencord oficial + Discor
 Name: "equicord"; Description: "2. Instalar o actualizar Equicord + DiscordP2P"
 Name: "existing"; Description: "3. Solo parchear / anadir el plugin sobre tu Vencord o Equicord (sin sustituirlo)"
 Name: "minimal"; Description: "4. Parche minimo en Discord (unicamente DiscordP2P, sin otros plugins)"
-Name: "standalone"; Description: "5. Sin parchear Discord - App en 2o plano (System Tray - 100% ToS Safe)"
-Name: "custom"; Description: "Personalizada (combinar parche de Discord + App en System Tray)"; Flags: iscustom
 
 [Components]
 ; Mutually exclusive Discord patch group
@@ -73,23 +69,14 @@ Name: "discordpatch\equicord"; Description: "Instalar o actualizar Equicord + Di
 Name: "discordpatch\existing"; Description: "Solo parchear / anadir el plugin Add-on (conserva tu Vencord/Equicord intacto y sus updates)"; Types: existing; Flags: exclusive
 Name: "discordpatch\minimal"; Description: "Parche minimo solo con DiscordP2P (sin el catalogo de plugins extra)"; Types: minimal; Flags: exclusive
 
-; Independent System Tray Rust app (no Discord patch)
-Name: "standalone"; Description: "Sin parchear Discord: App en 2o plano (System Tray - Rust ~3,8 MB - 0 terminales)"; Types: standalone
-
-[Tasks]
-Name: "contextmenu"; Description: "Anadir 'Compartir con DiscordP2P' al clic derecho de Windows"; Components: standalone
-Name: "autostart"; Description: "Iniciar silenciosamente en segundo plano al encender Windows"; Components: standalone
-Name: "desktopicon"; Description: "Crear acceso directo en el Escritorio"; Components: standalone
-
 [Files]
 ; Installer/Uninstaller PowerShell orchestrator (extracted to {tmp} and deleted automatically)
 Source: "Install-DiscordP2P.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
 
-; License, Icon, Helper CLI & Rust Core binary (installed ONLY in install/update modes, never in uninstall)
-Source: "..\LICENSE"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal standalone; Flags: ignoreversion; Check: not IsUninstallChosen
-Source: "assets\discordp2p.ico"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal standalone; Flags: ignoreversion; Check: not IsUninstallChosen
-Source: "..\release-out\DiscordP2P-VencordHelper.exe"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal standalone; Flags: ignoreversion; Check: not IsUninstallChosen
-Source: "..\release-out\DiscordP2P-Standalone.exe"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal standalone; Flags: ignoreversion; Check: not IsUninstallChosen
+; License, Icon & Helper CLI (installed ONLY in install/update modes, never in uninstall)
+Source: "..\LICENSE"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: ignoreversion; Check: not IsUninstallChosen
+Source: "assets\discordp2p.ico"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: ignoreversion; Check: not IsUninstallChosen
+Source: "..\release-out\DiscordP2P-VencordHelper.exe"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: ignoreversion; Check: not IsUninstallChosen
 
 ; Mode 1 & Mode 3: Non-destructive Add-on Chain-Loader (chained on top of official Vencord or existing Vencord/Equicord)
 Source: "..\release-out\bundles\addon-dist\*"; DestDir: "{app}\bundles\addon-dist"; Components: discordpatch\vencord discordpatch\existing; Flags: ignoreversion recursesubdirs; Check: not IsUninstallChosen
@@ -100,18 +87,6 @@ Source: "..\release-out\bundles\equicord-dist\*"; DestDir: "{app}\bundles\equico
 ; Mode 4: Minimal DiscordP2P-only bundle
 Source: "..\release-out\bundles\minimal-dist\*"; DestDir: "{app}\bundles\minimal-dist"; Components: discordpatch\minimal; Flags: ignoreversion recursesubdirs; Check: not IsUninstallChosen
 
-[Icons]
-Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Components: standalone; Tasks: desktopicon; Comment: "DiscordP2P - Envia archivos sin limite"; Check: not IsUninstallChosen
-
-[Registry]
-; Right-click context menu for any file (Standalone)
-Root: HKCU; Subkey: "Software\Classes\*\shell\DiscordP2P"; ValueType: string; ValueName: ""; ValueData: "Compartir con DiscordP2P"; Components: standalone; Tasks: contextmenu; Check: not IsUninstallChosen
-Root: HKCU; Subkey: "Software\Classes\*\shell\DiscordP2P"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#MyAppExeName}"; Components: standalone; Tasks: contextmenu; Check: not IsUninstallChosen
-Root: HKCU; Subkey: "Software\Classes\*\shell\DiscordP2P\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Components: standalone; Tasks: contextmenu; Check: not IsUninstallChosen
-
-; Autostart silently in background (Standalone)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DiscordP2P"; ValueData: """{app}\{#MyAppExeName}"" --silent"; Components: standalone; Tasks: autostart; Check: not IsUninstallChosen
-
 [Run]
 ; 1) Apply chosen Discord integration or full uninstallation via temporary PowerShell script
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{tmp}\Install-DiscordP2P.ps1"" -Mode vencord -AppDir ""{app}"""; Components: discordpatch\vencord; StatusMsg: "Abriendo instalador oficial de Vencord y enlazando DiscordP2P..."; Flags: runhidden waituntilterminated; Check: not IsUninstallChosen
@@ -120,10 +95,8 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Fil
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{tmp}\Install-DiscordP2P.ps1"" -Mode minimal -AppDir ""{app}"""; Components: discordpatch\minimal; StatusMsg: "Aplicando parche minimo de DiscordP2P en Discord..."; Flags: runhidden waituntilterminated; Check: not IsUninstallChosen
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{tmp}\Install-DiscordP2P.ps1"" -Uninstall -AppDir ""{app}"""; StatusMsg: "Desinstalando DiscordP2P por completo y limpiando rastros..."; Flags: runhidden waituntilterminated; Check: IsUninstallChosen
 
-; 2) Finish page checkboxes (NEVER shown when uninstalling)
+; 2) Finish page checkbox (NEVER shown when uninstalling)
 Filename: "{app}\DiscordP2P-VencordHelper.exe"; Parameters: "--restart-discord-auto ""{app}\bundles"""; Description: "Reiniciar Discord ahora para activar DiscordP2P (si lo desmarcas, se activara en el proximo reinicio)"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: postinstall runhidden nowait; Check: not IsUninstallChosen
-
-Filename: "{app}\{#MyAppExeName}"; Description: "Iniciar DiscordP2P en segundo plano ahora (icono junto al reloj)"; Components: standalone; Flags: postinstall nowait skipifsilent; Check: not IsUninstallChosen
 
 [Code]
 var
@@ -292,7 +265,7 @@ end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
-  HasPatch, HasStandalone: Boolean;
+  HasPatch: Boolean;
 begin
   Result := True;
   if (CurPageID = wpSelectComponents) and (not IsUninstallChosen) then
@@ -301,9 +274,8 @@ begin
              or WizardIsComponentSelected('discordpatch\equicord')
              or WizardIsComponentSelected('discordpatch\existing')
              or WizardIsComponentSelected('discordpatch\minimal');
-    HasStandalone := WizardIsComponentSelected('standalone');
 
-    if (not HasPatch) and (not HasStandalone) then
+    if not HasPatch then
     begin
       if ActiveLanguage = 'spanish' then
         MsgBox('Debes seleccionar al menos un modo de instalacion o actualizacion para continuar.', mbInformation, MB_OK)

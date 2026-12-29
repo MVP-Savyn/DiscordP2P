@@ -1,8 +1,10 @@
 import { Button } from "@components/Button";
 import { copyWithToast } from "@utils/discord";
 import { Message } from "@vencord/discord-types";
-import { useEffect, useMemo, useRef, useState } from "@webpack/common";
+import { showToast, useEffect, useMemo, useRef, useState } from "@webpack/common";
 
+import { controller } from "../controller";
+import { FIXED_WEB_URL } from "../settings";
 import type { ParsedShareCard, ShareProviderId, StreamQualityId, SubtitleOrigin } from "../types";
 
 const TEMPLATE_LINE_RE = /(?:\u{1F4E6}\s*)?\*\*(.+?)\*\*\s*\(([^)]+)\)\s*—\s*\[Descargar por ([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gu;
@@ -59,17 +61,71 @@ function CustomP2PIcon() {
     );
 }
 
-function detectProviderFromUrl(url: string): ShareProviderId | null {
+function unwrapRedirectorUrl(url: string): { targetUrl: string; filename?: string; provider?: ShareProviderId; } {
     try {
         const u = new URL(url);
+        if (u.hostname.endsWith(".github.io") && /\/DiscordP2P\/(?:go|watch)\/?$/i.test(u.pathname)) {
+            const rawParams = u.hash.startsWith("#") ? u.hash.slice(1) : u.search.replace(/^\?/, "");
+            const params = new URLSearchParams(rawParams);
+            const inner = params.get("u");
+            if (inner && /^https?:\/\//i.test(inner)) {
+                const prov = params.get("p");
+                const validProv: ShareProviderId | undefined = prov === "cloudflare" || prov === "webrtc" || prov === "gofile" || prov === "vikingfile" || prov === "litterbox" || prov === "pomf2"
+                    ? prov
+                    : undefined;
+                return {
+                    targetUrl: inner,
+                    filename: params.get("n") || undefined,
+                    provider: validProv
+                };
+            }
+        }
+    } catch {
+        // ignore invalid URL
+    }
+    return { targetUrl: url };
+}
+
+function isVikingDirectUrl(url: string): boolean {
+    try {
+        const u = new URL(url);
+        return (u.hostname === "vikingfile.com" || u.hostname.endsWith(".vikingfile.com")) && (u.pathname.startsWith("/d/") || u.pathname.startsWith("/download/"));
+    } catch {
+        return false;
+    }
+}
+
+function buildWebPlayerUrl(card: ParsedShareCard): string {
+    if ((card.provider === "pomf2" || (card.provider === "vikingfile" && isVikingDirectUrl(card.url))) && isVideoCard(card)) {
+        const base = FIXED_WEB_URL.replace(/\/+$/, "");
+        const params = new URLSearchParams();
+        params.set("u", card.url);
+        params.set("n", card.filename);
+        params.set("p", card.provider);
+        return `${base}/watch/#${params.toString()}`;
+    }
+    return card.url;
+}
+
+function detectProviderFromUrl(url: string): ShareProviderId | null {
+    const unwrapped = unwrapRedirectorUrl(url);
+    if (unwrapped.provider) return unwrapped.provider;
+    try {
+        const u = new URL(unwrapped.targetUrl);
         if (u.hostname.endsWith(".trycloudflare.com") || u.pathname.startsWith("/dl/") || u.pathname.startsWith("/watch/")) {
             return "cloudflare";
         }
         if (u.hostname === "litter.catbox.moe") {
             return "litterbox";
         }
+        if (u.hostname === "pomf2.lain.la") {
+            return "pomf2";
+        }
         if (u.hostname === "gofile.io" || u.hostname.endsWith(".gofile.io")) {
             return "gofile";
+        }
+        if (u.hostname === "vikingfile.com" || u.hostname.endsWith(".vikingfile.com") || u.hostname === "vik1ngf1le.online" || u.hostname.endsWith(".vik1ngf1le.online")) {
+            return "vikingfile";
         }
         if (u.hash.includes("peer=") && u.hash.includes("key=")) {
             return "webrtc";
@@ -82,7 +138,7 @@ function detectProviderFromUrl(url: string): ShareProviderId | null {
 
 function extractCloudflareToken(url: string): { origin: string; token: string; encodedName: string; } | null {
     try {
-        const u = new URL(url);
+        const u = new URL(unwrapRedirectorUrl(url).targetUrl);
         const match = /^\/(?:dl|watch)\/([A-Za-z0-9_-]{12,64})(?:\/([^/?#]+))?/.exec(u.pathname);
         if (!match) return null;
         return {
@@ -101,30 +157,41 @@ export function extractShareCards(content: string): ParsedShareCard[] {
     const seenUrls = new Set<string>();
 
     for (const m of content.matchAll(TEMPLATE_LINE_RE)) {
-        const [, filename, sizeText, providerLabel, url] = m;
-        const provider = detectProviderFromUrl(url) ?? guessProviderByLabel(providerLabel);
+        const [, filename, sizeText, providerLabel, rawUrl] = m;
+        const unwrapped = unwrapRedirectorUrl(rawUrl);
+        const url = unwrapped.targetUrl;
+        const provider = detectProviderFromUrl(rawUrl) ?? guessProviderByLabel(providerLabel);
+        seenUrls.add(rawUrl);
         seenUrls.add(url);
-        cards.push({ url, provider, filename, sizeText });
+        cards.push({ url, provider, filename: filename || unwrapped.filename || "archivo", sizeText });
     }
 
     for (const m of content.matchAll(MARKDOWN_LINK_RE)) {
-        const [, label, url, sizeText] = m;
+        const [, label, rawUrl, sizeText] = m;
+        if (seenUrls.has(rawUrl)) continue;
+        const unwrapped = unwrapRedirectorUrl(rawUrl);
+        const url = unwrapped.targetUrl;
         if (seenUrls.has(url)) continue;
-        const provider = detectProviderFromUrl(url);
+        const provider = detectProviderFromUrl(rawUrl);
         if (!provider) continue;
+        seenUrls.add(rawUrl);
         seenUrls.add(url);
-        cards.push({ url, provider, filename: label.trim(), sizeText });
+        cards.push({ url, provider, filename: label.trim() || unwrapped.filename || "Archivo compartido", sizeText });
     }
 
     for (const m of content.matchAll(RAW_URL_RE)) {
-        const url = m[0];
+        const rawUrl = m[0];
+        if (seenUrls.has(rawUrl)) continue;
+        const unwrapped = unwrapRedirectorUrl(rawUrl);
+        const url = unwrapped.targetUrl;
         if (seenUrls.has(url)) continue;
-        const provider = detectProviderFromUrl(url);
+        const provider = detectProviderFromUrl(rawUrl);
         if (!provider) continue;
 
+        seenUrls.add(rawUrl);
         seenUrls.add(url);
         const u = new URL(url);
-        let filename = "Archivo compartido";
+        let filename = unwrapped.filename || "Archivo compartido";
         let sizeText: string | undefined;
 
         if (provider === "cloudflare") {
@@ -134,9 +201,14 @@ export function extractShareCards(content: string): ParsedShareCard[] {
             const hp = new URLSearchParams(u.hash.slice(1));
             if (hp.get("name")) filename = hp.get("name")!;
             if (hp.get("size")) sizeText = formatSimpleSize(Number(hp.get("size")));
-        } else if (provider === "litterbox") {
+        } else if (provider === "litterbox" || provider === "pomf2") {
             const seg = u.pathname.split("/").filter(Boolean).pop();
             if (seg) filename = seg;
+        } else if (provider === "vikingfile") {
+            const parts = u.pathname.split("/").filter(Boolean);
+            if (parts.length >= 3 && (parts[0] === "d" || parts[0] === "download")) {
+                filename = decodeSafe(parts[2]);
+            }
         }
 
         cards.push({ url, provider, filename, sizeText });
@@ -148,7 +220,9 @@ export function extractShareCards(content: string): ParsedShareCard[] {
 function guessProviderByLabel(label: string): ShareProviderId {
     const low = label.toLowerCase();
     if (low.includes("litter")) return "litterbox";
+    if (low.includes("pomf")) return "pomf2";
     if (low.includes("gofile")) return "gofile";
+    if (low.includes("viking") || low.includes("vik1ng")) return "vikingfile";
     if (low.includes("webrtc") || low.includes("p2p")) return "webrtc";
     return "cloudflare";
 }
@@ -600,7 +674,8 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
         setOpenPop(null);
     }
 
-    const canStreamInline = isVideoCard(card) && (card.provider === "cloudflare" || card.provider === "litterbox") && !videoFailed;
+    const isVikDirect = card.provider === "vikingfile" && isVikingDirectUrl(card.url);
+    const canStreamInline = isVideoCard(card) && (card.provider === "cloudflare" || card.provider === "litterbox" || card.provider === "pomf2" || isVikDirect) && !videoFailed;
 
     if (canStreamInline) {
         const needsMetaWait = Boolean(cf) && !metaResolved;
@@ -917,18 +992,99 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                     <Button
                         size="xs"
                         variant="secondary"
-                        onClick={() => window.open(card.url, "_blank", "noopener,noreferrer")}
+                        onClick={() => window.open(buildWebPlayerUrl(card), "_blank", "noopener,noreferrer")}
                     >
                         Reproductor web
                     </Button>
                     <Button
                         size="xs"
                         variant="primary"
-                        onClick={() => window.open(downloadUrl, "_blank", "noopener,noreferrer")}
+                        onClick={() => {
+                            void controller.startDownload({
+                                url: downloadUrl,
+                                filename: card.filename,
+                                provider: card.provider,
+                                threads: 6
+                            }).catch((err: any) => {
+                                showToast({ text: err?.message || "Error iniciando descarga", variant: "critical" });
+                            });
+                        }}
                     >
                         Descargar
                     </Button>
                 </div>
+            </div>
+        );
+    }
+
+    if (isVideoCard(card) && videoFailed && (card.provider === "pomf2" || card.provider === "cloudflare" || isVikDirect)) {
+        const authQs = authToken ? `auth=${encodeURIComponent(authToken)}` : "";
+        const dlUrl = cf
+            ? `${cf.origin}/dl/${cf.token}/${cf.encodedName}?download=1${authQs ? `&${authQs}` : ""}`
+            : card.url;
+        return (
+            <div className="vc-dp2p-video-fallback">
+                <div className="vc-dp2p-video-fallback-info">
+                    <span className="vc-dp2p-video-fallback-title" title={card.filename}>{card.filename}</span>
+                    <span className="vc-dp2p-video-fallback-sub">No se puede decodificar este formato dentro de Discord.</span>
+                </div>
+                <div className="vc-dp2p-video-fallback-actions">
+                    <Button
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => window.open(buildWebPlayerUrl(card), "_blank", "noopener,noreferrer")}
+                    >
+                        Reproductor web
+                    </Button>
+                    <Button
+                        size="xs"
+                        variant="primary"
+                        onClick={() => {
+                            void controller.startDownload({
+                                url: dlUrl,
+                                filename: card.filename,
+                                provider: card.provider,
+                                threads: 6
+                            }).catch((err: any) => {
+                                showToast({ text: err?.message || "Error iniciando descarga", variant: "critical" });
+                            });
+                        }}
+                    >
+                        Descargar rápido
+                    </Button>
+                </div>
+            </div>
+        );
+    }
+
+    if (card.provider === "gofile") {
+        return (
+            <div className="vc-dp2p-gofile-bar">
+                <Button
+                    size="xs"
+                    variant="primary"
+                    onClick={() => {
+                        void controller.openGofileDownload(card.url, card.filename);
+                    }}
+                >
+                    Descarga rápida (Gofile)
+                </Button>
+            </div>
+        );
+    }
+
+    if (card.provider === "vikingfile") {
+        return (
+            <div className="vc-dp2p-gofile-bar">
+                <Button
+                    size="xs"
+                    variant="primary"
+                    onClick={() => {
+                        void controller.openVikingFileDownload(card.url, card.filename);
+                    }}
+                >
+                    {isVikDirect ? "Descarga rápida (6 hilos)" : "Descarga rápida (VikingFile)"}
+                </Button>
             </div>
         );
     }

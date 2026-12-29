@@ -38,14 +38,7 @@ Copy-Item -Path "Equicord\dist\*" -Destination "release-out\bundles\equicord-dis
 if (Test-Path "release-out\DiscordP2P-Equicord-Bundle.zip") { Remove-Item "release-out\DiscordP2P-Equicord-Bundle.zip" -Force }
 Compress-Archive -Path "release-out\bundles\equicord-dist\*" -DestinationPath "release-out\DiscordP2P-Equicord-Bundle.zip" -Force
 
-Write-Host "=== 4. Building Rust Core / Standalone ==="
-$env:PATH = "C:\Users\T0xic\scoop\apps\mingw\current\bin;" + $env:PATH
-Push-Location rust-standalone
-cargo build --release
-Pop-Location
-Copy-Item -Path "rust-standalone\target\release\DiscordP2P-Standalone.exe" -Destination "release-out\DiscordP2P-Standalone.exe" -Force
-
-Write-Host "=== 5. Compiling Inno Setup Installer ==="
+Write-Host "=== 4. Compiling Inno Setup Installer ==="
 & "C:\Users\T0xic\AppData\Local\Programs\Inno Setup 6\ISCC.exe" "installer\DiscordP2P.iss"
 if ($LASTEXITCODE -ne 0) {
     Write-Error "ISCC.exe failed with exit code $LASTEXITCODE"
