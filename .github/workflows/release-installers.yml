@@ -28,11 +28,39 @@ jobs:
         env:
           DP2P_VERSION: ${{ github.ref_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ -n "$INPUT_VERSION" ] && [ "$DP2P_VERSION" = "main" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
             export DP2P_VERSION="$INPUT_VERSION"
           fi
           node addon/build-addon.mjs
+      - name: Validate addon-dist manifest and entrypoints
+        run: |
+          node <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = path.resolve("release-out/bundles/addon-dist");
+          const manifestPath = path.join(dir, "manifest.json");
+          if (!fs.existsSync(manifestPath)) throw new Error("Missing manifest.json in addon-dist");
+          const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          if (!m || typeof m !== "object") throw new Error("Invalid manifest.json object");
+          if (typeof m.id !== "string" || !/^[A-Za-z0-9._-]+$/.test(m.id) || m.id.includes("..")) throw new Error("Invalid manifest.id");
+          if (typeof m.name !== "string" || !m.name.trim()) throw new Error("Invalid manifest.name");
+          if (typeof m.version !== "string" || /^v/i.test(m.version) || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(m.version)) throw new Error("Invalid manifest.version: " + m.version);
+          if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("manifest.allowFrameEmbedding must be an array");
+          if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("manifest.entrypoints must be an object");
+          for (const [k, rel] of Object.entries(m.entrypoints)) {
+            if (rel === null) continue;
+            if (typeof rel !== "string" || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
+              throw new Error(`Invalid entrypoint path for ${k}: ${rel}`);
+            }
+            const target = path.resolve(dir, rel);
+            if (!target.startsWith(dir + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+              throw new Error(`Missing entrypoint file for ${k}: ${rel}`);
+            }
+          }
+          console.log("Validated addon-dist manifest.json v" + m.version);
+          EOF
       - uses: actions/upload-artifact@v4
         with:
           name: addon-dist
@@ -43,6 +71,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/download-artifact@v4
         with:
           name: addon-dist
@@ -54,13 +85,62 @@ jobs:
       - name: Build DiscordP2P-Iroh.exe (win-x64)
         working-directory: iroh-helper
         run: cargo build --release
-      - name: Package DiscordP2P-win-x64.zip
+      - name: Stage, update manifest, validate and package DiscordP2P-win-x64.zip
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "stage/pkg/bin" | Out-Null
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item -Recurse -Force "stage/addon-dist/*" "stage/pkg/"
           Copy-Item -Force "iroh-helper/target/release/DiscordP2P-Iroh.exe" "stage/pkg/bin/DiscordP2P-Iroh.exe"
+
+          $env:PKG_PLATFORM = "win-x64"
+          $env:PKG_SIDECAR = "bin/DiscordP2P-Iroh.exe"
+          @'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const pkgDir = path.resolve("stage/pkg");
+          const manifestPath = path.join(pkgDir, "manifest.json");
+          if (!fs.existsSync(manifestPath)) throw new Error("Missing stage/pkg/manifest.json");
+          const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          if (!m || typeof m !== "object") throw new Error("Invalid stage/pkg/manifest.json");
+          m.platforms = [process.env.PKG_PLATFORM];
+          m.bin = "bin";
+          m.sidecarBinary = process.env.PKG_SIDECAR;
+          fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
+
+          const isSafeRel = (rel) => typeof rel === "string" && rel.length > 0 && !path.isAbsolute(rel) && !rel.split(/[\\/]/).includes("..");
+          const resolveInside = (rel) => {
+            if (!isSafeRel(rel)) throw new Error("Unsafe relative path: " + rel);
+            const full = path.resolve(pkgDir, rel);
+            if (!full.startsWith(pkgDir + path.sep)) throw new Error("Path escapes stage/pkg: " + rel);
+            return full;
+          };
+
+          if (typeof m.id !== "string" || !/^[A-Za-z0-9._-]+$/.test(m.id) || m.id.includes("..")) throw new Error("Invalid id");
+          if (typeof m.name !== "string" || !m.name.trim()) throw new Error("Invalid name");
+          if (typeof m.version !== "string" || /^v/i.test(m.version) || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(m.version)) throw new Error("Invalid version: " + m.version);
+          if (m.repo !== "MVP-Savyn/DiscordP2P") throw new Error("Unexpected repo: " + m.repo);
+          if (m.ipcPrefix !== "DiscordP2P") throw new Error("Unexpected ipcPrefix: " + m.ipcPrefix);
+          if (m.folderName !== "src/userplugins/discordP2P") throw new Error("Unexpected folderName: " + m.folderName);
+          if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("allowFrameEmbedding must be an array");
+          if (!Array.isArray(m.platforms) || !m.platforms.includes(process.env.PKG_PLATFORM)) throw new Error("Invalid platforms");
+
+          const binDir = resolveInside(m.bin);
+          if (!fs.existsSync(binDir) || !fs.statSync(binDir).isDirectory()) throw new Error("Missing bin directory: " + m.bin);
+          const sidecarPath = resolveInside(m.sidecarBinary);
+          if (!fs.existsSync(sidecarPath) || !fs.statSync(sidecarPath).isFile()) throw new Error("Missing sidecar binary: " + m.sidecarBinary);
+
+          if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("Invalid entrypoints");
+          for (const [k, rel] of Object.entries(m.entrypoints)) {
+            if (rel === null) continue;
+            const target = resolveInside(rel);
+            if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error(`Missing entrypoint "${k}": ${rel}`);
+          }
+          if (fs.existsSync(path.join(pkgDir, "SHA256SUMS.txt"))) throw new Error("SHA256SUMS.txt must not be packaged");
+          console.log("Validated stage/pkg/manifest.json for " + process.env.PKG_PLATFORM + " v" + m.version);
+          '@ | node -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           Compress-Archive -Path "stage/pkg/*" -DestinationPath "release-out/DiscordP2P-win-x64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -72,6 +152,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/download-artifact@v4
         with:
           name: addon-dist
@@ -83,12 +166,58 @@ jobs:
       - name: Build DiscordP2P-Iroh (linux-x64)
         working-directory: iroh-helper
         run: cargo build --release
-      - name: Package DiscordP2P-linux-x64.zip
+      - name: Stage, update manifest, validate and package DiscordP2P-linux-x64.zip
         run: |
           mkdir -p stage/pkg/bin release-out
           cp -r stage/addon-dist/* stage/pkg/
           cp iroh-helper/target/release/DiscordP2P-Iroh stage/pkg/bin/DiscordP2P-Iroh
           chmod 755 stage/pkg/bin/DiscordP2P-Iroh
+
+          PKG_PLATFORM="linux-x64" PKG_SIDECAR="bin/DiscordP2P-Iroh" node <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const pkgDir = path.resolve("stage/pkg");
+          const manifestPath = path.join(pkgDir, "manifest.json");
+          if (!fs.existsSync(manifestPath)) throw new Error("Missing stage/pkg/manifest.json");
+          const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          if (!m || typeof m !== "object") throw new Error("Invalid stage/pkg/manifest.json");
+          m.platforms = [process.env.PKG_PLATFORM];
+          m.bin = "bin";
+          m.sidecarBinary = process.env.PKG_SIDECAR;
+          fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
+
+          const isSafeRel = (rel) => typeof rel === "string" && rel.length > 0 && !path.isAbsolute(rel) && !rel.split(/[\\/]/).includes("..");
+          const resolveInside = (rel) => {
+            if (!isSafeRel(rel)) throw new Error("Unsafe relative path: " + rel);
+            const full = path.resolve(pkgDir, rel);
+            if (!full.startsWith(pkgDir + path.sep)) throw new Error("Path escapes stage/pkg: " + rel);
+            return full;
+          };
+
+          if (typeof m.id !== "string" || !/^[A-Za-z0-9._-]+$/.test(m.id) || m.id.includes("..")) throw new Error("Invalid id");
+          if (typeof m.name !== "string" || !m.name.trim()) throw new Error("Invalid name");
+          if (typeof m.version !== "string" || /^v/i.test(m.version) || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(m.version)) throw new Error("Invalid version: " + m.version);
+          if (m.repo !== "MVP-Savyn/DiscordP2P") throw new Error("Unexpected repo: " + m.repo);
+          if (m.ipcPrefix !== "DiscordP2P") throw new Error("Unexpected ipcPrefix: " + m.ipcPrefix);
+          if (m.folderName !== "src/userplugins/discordP2P") throw new Error("Unexpected folderName: " + m.folderName);
+          if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("allowFrameEmbedding must be an array");
+          if (!Array.isArray(m.platforms) || !m.platforms.includes(process.env.PKG_PLATFORM)) throw new Error("Invalid platforms");
+
+          const binDir = resolveInside(m.bin);
+          if (!fs.existsSync(binDir) || !fs.statSync(binDir).isDirectory()) throw new Error("Missing bin directory: " + m.bin);
+          const sidecarPath = resolveInside(m.sidecarBinary);
+          if (!fs.existsSync(sidecarPath) || !fs.statSync(sidecarPath).isFile()) throw new Error("Missing sidecar binary: " + m.sidecarBinary);
+
+          if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("Invalid entrypoints");
+          for (const [k, rel] of Object.entries(m.entrypoints)) {
+            if (rel === null) continue;
+            const target = resolveInside(rel);
+            if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error(`Missing entrypoint "${k}": ${rel}`);
+          }
+          if (fs.existsSync(path.join(pkgDir, "SHA256SUMS.txt"))) throw new Error("SHA256SUMS.txt must not be packaged");
+          console.log("Validated stage/pkg/manifest.json for " + process.env.PKG_PLATFORM + " v" + m.version);
+          EOF
+
           (cd stage/pkg && zip -r ../../release-out/DiscordP2P-linux-x64.zip .)
       - uses: actions/upload-artifact@v4
         with:
@@ -100,6 +229,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/download-artifact@v4
         with:
           name: addon-dist
@@ -120,12 +252,60 @@ jobs:
             target/x86_64-apple-darwin/release/DiscordP2P-Iroh \
             -output target/DiscordP2P-Iroh-universal
           chmod 755 target/DiscordP2P-Iroh-universal
-      - name: Package DiscordP2P-macos-universal.zip
+          codesign --force --sign - --timestamp=none target/DiscordP2P-Iroh-universal
+          codesign --verify --verbose target/DiscordP2P-Iroh-universal
+      - name: Stage, update manifest, validate and package DiscordP2P-macos-universal.zip
         run: |
           mkdir -p stage/pkg/bin release-out
           cp -r stage/addon-dist/* stage/pkg/
           cp iroh-helper/target/DiscordP2P-Iroh-universal stage/pkg/bin/DiscordP2P-Iroh
           chmod 755 stage/pkg/bin/DiscordP2P-Iroh
+
+          PKG_PLATFORM="macos-universal" PKG_SIDECAR="bin/DiscordP2P-Iroh" node <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const pkgDir = path.resolve("stage/pkg");
+          const manifestPath = path.join(pkgDir, "manifest.json");
+          if (!fs.existsSync(manifestPath)) throw new Error("Missing stage/pkg/manifest.json");
+          const m = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          if (!m || typeof m !== "object") throw new Error("Invalid stage/pkg/manifest.json");
+          m.platforms = [process.env.PKG_PLATFORM];
+          m.bin = "bin";
+          m.sidecarBinary = process.env.PKG_SIDECAR;
+          fs.writeFileSync(manifestPath, JSON.stringify(m, null, 2) + "\n", "utf8");
+
+          const isSafeRel = (rel) => typeof rel === "string" && rel.length > 0 && !path.isAbsolute(rel) && !rel.split(/[\\/]/).includes("..");
+          const resolveInside = (rel) => {
+            if (!isSafeRel(rel)) throw new Error("Unsafe relative path: " + rel);
+            const full = path.resolve(pkgDir, rel);
+            if (!full.startsWith(pkgDir + path.sep)) throw new Error("Path escapes stage/pkg: " + rel);
+            return full;
+          };
+
+          if (typeof m.id !== "string" || !/^[A-Za-z0-9._-]+$/.test(m.id) || m.id.includes("..")) throw new Error("Invalid id");
+          if (typeof m.name !== "string" || !m.name.trim()) throw new Error("Invalid name");
+          if (typeof m.version !== "string" || /^v/i.test(m.version) || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(m.version)) throw new Error("Invalid version: " + m.version);
+          if (m.repo !== "MVP-Savyn/DiscordP2P") throw new Error("Unexpected repo: " + m.repo);
+          if (m.ipcPrefix !== "DiscordP2P") throw new Error("Unexpected ipcPrefix: " + m.ipcPrefix);
+          if (m.folderName !== "src/userplugins/discordP2P") throw new Error("Unexpected folderName: " + m.folderName);
+          if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("allowFrameEmbedding must be an array");
+          if (!Array.isArray(m.platforms) || !m.platforms.includes(process.env.PKG_PLATFORM)) throw new Error("Invalid platforms");
+
+          const binDir = resolveInside(m.bin);
+          if (!fs.existsSync(binDir) || !fs.statSync(binDir).isDirectory()) throw new Error("Missing bin directory: " + m.bin);
+          const sidecarPath = resolveInside(m.sidecarBinary);
+          if (!fs.existsSync(sidecarPath) || !fs.statSync(sidecarPath).isFile()) throw new Error("Missing sidecar binary: " + m.sidecarBinary);
+
+          if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("Invalid entrypoints");
+          for (const [k, rel] of Object.entries(m.entrypoints)) {
+            if (rel === null) continue;
+            const target = resolveInside(rel);
+            if (!fs.existsSync(target) || !fs.statSync(target).isFile()) throw new Error(`Missing entrypoint "${k}": ${rel}`);
+          }
+          if (fs.existsSync(path.join(pkgDir, "SHA256SUMS.txt"))) throw new Error("SHA256SUMS.txt must not be packaged");
+          console.log("Validated stage/pkg/manifest.json for " + process.env.PKG_PLATFORM + " v" + m.version);
+          EOF
+
           (cd stage/pkg && zip -r ../../release-out/DiscordP2P-macos-universal.zip .)
       - uses: actions/upload-artifact@v4
         with:
@@ -143,6 +323,7 @@ jobs:
       - name: Upload plugin packages to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_name }}
           generate_release_notes: false
           files: |
             artifacts/pkg-win-x64/DiscordP2P-win-x64.zip

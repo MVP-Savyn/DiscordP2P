@@ -9,6 +9,7 @@ const outDir = path.join(rootDir, "release-out", "bundles", "addon-dist");
 const require = createRequire(path.join(rootDir, "Vencord", "package.json"));
 const esbuild = require("esbuild");
 
+fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
 // 1. Build addon-native.cjs from plugin/native.ts (Main process Node/Electron)
@@ -290,7 +291,30 @@ try {
 fs.copyFileSync(path.join(__dirname, "chain-loader.js"), path.join(outDir, "chain-loader.js"));
 fs.copyFileSync(path.join(__dirname, "addon-preload.js"), path.join(outDir, "addon-preload.js"));
 
-const rawVersion = (process.env.DP2P_VERSION || process.env.GITHUB_REF_NAME || "2.9.0").replace(/^v/i, "");
+// Note: addon-renderer.css is automatically emitted by esbuild because plugin/index.tsx imports "./styles.css".
+const existingEntrypoint = filename => {
+    const fullPath = path.join(outDir, filename);
+    return fs.existsSync(fullPath) && fs.statSync(fullPath).isFile() ? filename : null;
+};
+
+const rawVersion = (process.env.DP2P_VERSION || process.env.GITHUB_REF_NAME || "2.9.0")
+    .trim()
+    .replace(/^v/i, "");
+if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(rawVersion)) {
+    throw new Error(`Invalid semver version for manifest.json: "${rawVersion}"`);
+}
+
+const entrypoints = {
+    native: existingEntrypoint("addon-native.cjs"),
+    renderer: existingEntrypoint("addon-renderer.js"),
+    css: existingEntrypoint("addon-renderer.css"),
+    preload: existingEntrypoint("addon-preload.js")
+};
+
+if (!entrypoints.native && !entrypoints.renderer) {
+    throw new Error("Build failed: neither addon-native.cjs nor addon-renderer.js exists in addon-dist.");
+}
+
 const manifest = {
     id: "DiscordP2P",
     name: "DiscordP2P",
@@ -299,16 +323,22 @@ const manifest = {
     version: rawVersion,
     ipcPrefix: "DiscordP2P",
     folderName: "src/userplugins/discordP2P",
-    entrypoints: {
-        native: "addon-native.cjs",
-        renderer: "addon-renderer.js",
-        css: "addon-renderer.css",
-        preload: "addon-preload.js"
-    },
+    entrypoints,
+    bin: "bin",
+    sidecarBinary: null,
     csp: {},
-    bin: "bin"
+    allowFrameEmbedding: []
 };
 fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+
+for (const [key, relPath] of Object.entries(manifest.entrypoints)) {
+    if (relPath !== null) {
+        const fullPath = path.join(outDir, relPath);
+        if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+            throw new Error(`manifest.json declares missing entrypoint "${key}": "${relPath}"`);
+        }
+    }
+}
 
 const files = fs.readdirSync(outDir);
 for (const f of files) {
