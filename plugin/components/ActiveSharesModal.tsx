@@ -99,11 +99,11 @@ export function openActiveSharesModal() {
     openModal(modalProps => <ActiveSharesModal modalProps={modalProps} />);
 }
 
-const PROVIDER_ORDER: ShareProviderId[] = ["cloudflare", "webrtc", "pomf2", "gofile", "vikingfile"];
+const PROVIDER_ORDER: ShareProviderId[] = ["webrtc", "pomf2", "gofile", "vikingfile"];
 
 const SECTION_TITLES: Record<ShareProviderId, string> = {
     cloudflare: "Túnel Cloudflare",
-    webrtc: "WebRTC P2P",
+    webrtc: "P2P Directo (Iroh + WebRTC)",
     pomf2: "Pomf2 (Directo)",
     gofile: "Gofile",
     vikingfile: "VikingFile",

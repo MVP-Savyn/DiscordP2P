@@ -294,7 +294,7 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
             "Access-Control-Allow-Headers": "Range, Content-Type",
-            "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges"
+            "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Disposition"
         });
         res.end();
         return;
@@ -414,7 +414,7 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
             "Content-Disposition": `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
             "Content-Security-Policy": "default-src 'none'; sandbox",
             "Access-Control-Allow-Origin": "*",
-            "Access-Control-Expose-Headers": "Content-Length",
+            "Access-Control-Expose-Headers": "Content-Length, Content-Disposition",
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff"
         });
@@ -465,7 +465,7 @@ async function handleDownloadRoute(req: http.IncomingMessage, res: http.ServerRe
         "Content-Disposition": `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`,
         "Content-Security-Policy": baseCsp,
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges",
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Disposition",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff"
     };
@@ -1641,7 +1641,7 @@ async function handleDownloadEntryRoute(req: http.IncomingMessage, res: http.Ser
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
         "Access-Control-Allow-Headers": "Range, Content-Type",
-        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges"
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Disposition"
     };
     if (req.method === "OPTIONS") {
         res.writeHead(204, corsHeaders);
@@ -1913,7 +1913,8 @@ async function handleDownloadSelectiveZipRoute(req: http.IncomingMessage, res: h
     const corsHeaders = {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type"
+        "Access-Control-Allow-Headers": "Content-Type",
+        "Access-Control-Expose-Headers": "Content-Disposition, Content-Length"
     };
     if (req.method === "OPTIONS") {
         res.writeHead(204, corsHeaders);
@@ -2088,6 +2089,29 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
 
     server = http.createServer((req, res) => {
         const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+        const isLoopbackPrivate =
+            parsed.pathname === "/remote-stream" ||
+            parsed.pathname === "/remote-probe" ||
+            parsed.pathname.startsWith("/rpc-local/") ||
+            parsed.pathname.startsWith("/p2p-proxy/") ||
+            parsed.pathname.startsWith("/p2p-proxy-poll/") ||
+            parsed.pathname.startsWith("/p2p-proxy-data/") ||
+            parsed.pathname.startsWith("/p2p-proxy-end/") ||
+            parsed.pathname.startsWith("/p2p-proxy-error/") ||
+            parsed.pathname.startsWith("/p2p-proxy-close/");
+
+        if (!isLoopbackPrivate) {
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+            res.setHeader("Access-Control-Allow-Headers", "Range, Content-Type, Accept, If-Range, If-None-Match, If-Modified-Since");
+            res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Disposition, Content-Type, Content-Security-Policy, ETag, Last-Modified, Vary, X-Content-Type-Options");
+            res.setHeader("Access-Control-Allow-Private-Network", "true");
+            if (req.method === "OPTIONS") {
+                res.writeHead(204);
+                res.end();
+                return;
+            }
+        }
 
         if (parsed.pathname === "/health") {
             res.writeHead(200, {
@@ -2105,6 +2129,28 @@ export async function ensureHttpServer(): Promise<{ port: number; }> {
                 "Cache-Control": "no-store"
             });
             res.end(req.method === "HEAD" ? undefined : P2P_RECEIVER_HTML);
+            return;
+        }
+
+        if (parsed.pathname === "/remote-stream") {
+            void handleRemoteStreamRoute(req, res, parsed);
+            return;
+        }
+
+        if (parsed.pathname === "/remote-probe") {
+            void handleRemoteProbeRoute(req, res, parsed);
+            return;
+        }
+
+        if (
+            parsed.pathname.startsWith("/p2p-proxy/") ||
+            parsed.pathname.startsWith("/p2p-proxy-poll/") ||
+            parsed.pathname.startsWith("/p2p-proxy-data/") ||
+            parsed.pathname.startsWith("/p2p-proxy-end/") ||
+            parsed.pathname.startsWith("/p2p-proxy-error/") ||
+            parsed.pathname.startsWith("/p2p-proxy-close/")
+        ) {
+            void handleP2pProxyRoute(req, res, parsed);
             return;
         }
 
@@ -2337,14 +2383,14 @@ export async function startTunnel(options: {
 
     if (tunnelProcess && !tunnelProcess.killed && tunnelPublicUrl && tunnelMode === options.mode) {
         if (tunnelVerifiedUrl !== tunnelPublicUrl) {
-            const ok = await waitForUrlReady(`${tunnelPublicUrl}/health`, 25000);
+            const ok = await waitForUrlReady(`${tunnelPublicUrl}/health`, 20000);
             if (ok) {
                 tunnelVerifiedUrl = tunnelPublicUrl;
             } else {
                 const modeFailed = options.mode;
                 await stopTunnel();
                 tunnelLastError = modeFailed === "quick"
-                    ? "Cloudflare Quick Tunnel no publicó DNS (NXDOMAIN). Reintenta o usa WebRTC / Gofile."
+                    ? "Cloudflare Quick Tunnel no publicó DNS (incidencia temporal de trycloudflare.com). Usa WebRTC P2P, Gofile o Pomf2."
                     : "El dominio del Named Tunnel no respondió en /health.";
             }
         }
@@ -2412,75 +2458,106 @@ export async function startTunnel(options: {
                 setTimeout(() => finish(), 8000);
             });
         } else {
-            const proc = spawn(cfPath, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], {
-                stdio: ["ignore", "pipe", "pipe"],
-                windowsHide: true
-            });
-            tunnelProcess = proc;
+            const maxQuickAttempts = 2;
+            let quickReady = false;
+            for (let attempt = 1; attempt <= maxQuickAttempts; attempt++) {
+                if (attempt > 1) {
+                    await stopTunnel();
+                    tunnelStarting = true;
+                    tunnelLastError = null;
+                    tunnelMode = "quick";
+                }
 
-            await new Promise<void>(resolve => {
-                let settled = false;
-                let foundUrl: string | null = null;
-                let registered = false;
-                let urlFallbackTimer: NodeJS.Timeout | null = null;
-                const logs: string[] = [];
+                const proc = spawn(cfPath, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], {
+                    stdio: ["ignore", "pipe", "pipe"],
+                    windowsHide: true
+                });
+                tunnelProcess = proc;
 
-                const finishSuccess = () => {
-                    if (settled || !foundUrl) return;
-                    settled = true;
-                    clearTimeout(timer);
-                    if (urlFallbackTimer) clearTimeout(urlFallbackTimer);
-                    tunnelPublicUrl = foundUrl;
-                    resolve();
-                };
+                await new Promise<void>(resolve => {
+                    let settled = false;
+                    let foundUrl: string | null = null;
+                    let registered = false;
+                    let urlFallbackTimer: NodeJS.Timeout | null = null;
+                    const logs: string[] = [];
 
-                const timer = setTimeout(() => {
-                    if (!settled) {
-                        settled = true;
-                        if (urlFallbackTimer) clearTimeout(urlFallbackTimer);
-                        tunnelStarting = false;
-                        tunnelLastError = "Tiempo agotado esperando la URL de Quick Tunnel.";
-                        void stopTunnel().then(() => resolve());
-                    }
-                }, 25000);
-
-                const onLog = (buf: Buffer) => {
-                    const txt = buf.toString("utf8");
-                    logs.push(txt);
-                    const match = QUICK_TUNNEL_URL_RE.exec(txt);
-                    if (match && !foundUrl) {
-                        foundUrl = match[0];
-                        if (registered) {
-                            finishSuccess();
-                        } else {
-                            // Give cloudflared up to 4s after printing URL to finish edge registration
-                            urlFallbackTimer = setTimeout(finishSuccess, 4000);
-                        }
-                    }
-                    if (/Registered tunnel connection/i.test(txt)) {
-                        registered = true;
-                        if (foundUrl) finishSuccess();
-                    }
-                };
-                proc.stdout?.on("data", onLog);
-                proc.stderr?.on("data", onLog);
-                proc.once("exit", code => {
-                    if (tunnelProcess === proc) {
-                        tunnelProcess = null;
-                        tunnelMode = "stopped";
-                        tunnelPublicUrl = null;
-                        tunnelVerifiedUrl = null;
-                    }
-                    if (!settled) {
+                    const finishSuccess = () => {
+                        if (settled || !foundUrl) return;
                         settled = true;
                         clearTimeout(timer);
                         if (urlFallbackTimer) clearTimeout(urlFallbackTimer);
-                        tunnelStarting = false;
-                        tunnelLastError = `cloudflared cerró antes de conectar (${code ?? "?"}): ${logs.join(" ").slice(-220)}`;
+                        tunnelPublicUrl = foundUrl;
                         resolve();
-                    }
+                    };
+
+                    const timer = setTimeout(() => {
+                        if (!settled) {
+                            settled = true;
+                            if (urlFallbackTimer) clearTimeout(urlFallbackTimer);
+                            tunnelLastError = "Tiempo agotado esperando la URL de Quick Tunnel.";
+                            void stopTunnel().then(() => resolve());
+                        }
+                    }, 22000);
+
+                    const onLog = (buf: Buffer) => {
+                        const txt = buf.toString("utf8");
+                        logs.push(txt);
+                        const match = QUICK_TUNNEL_URL_RE.exec(txt);
+                        if (match && !foundUrl) {
+                            foundUrl = match[0];
+                            if (registered) {
+                                finishSuccess();
+                            } else {
+                                // Give cloudflared up to 4s after printing URL to finish edge registration
+                                urlFallbackTimer = setTimeout(finishSuccess, 4000);
+                            }
+                        }
+                        if (/Registered tunnel connection/i.test(txt)) {
+                            registered = true;
+                            if (foundUrl) finishSuccess();
+                        }
+                    };
+                    proc.stdout?.on("data", onLog);
+                    proc.stderr?.on("data", onLog);
+                    proc.once("exit", code => {
+                        if (tunnelProcess === proc) {
+                            tunnelProcess = null;
+                            tunnelMode = "stopped";
+                            tunnelPublicUrl = null;
+                            tunnelVerifiedUrl = null;
+                        }
+                        if (!settled) {
+                            settled = true;
+                            clearTimeout(timer);
+                            if (urlFallbackTimer) clearTimeout(urlFallbackTimer);
+                            tunnelLastError = `cloudflared cerró antes de conectar (${code ?? "?"}): ${logs.join(" ").slice(-220)}`;
+                            resolve();
+                        }
+                    });
                 });
-            });
+
+                if (tunnelPublicUrl) {
+                    const ok = await waitForUrlReady(`${tunnelPublicUrl}/health`, 20000);
+                    if (ok) {
+                        tunnelVerifiedUrl = tunnelPublicUrl;
+                        quickReady = true;
+                        break;
+                    }
+                    await stopTunnel();
+                    tunnelStarting = true;
+                    tunnelMode = "quick";
+                }
+            }
+
+            if (!quickReady) {
+                tunnelMode = "stopped";
+                tunnelPublicUrl = null;
+                tunnelVerifiedUrl = null;
+                tunnelLastError = tunnelLastError || "Cloudflare Quick Tunnel no publicó DNS (incidencia temporal de trycloudflare.com). Usa WebRTC P2P, Gofile o Pomf2.";
+            }
+            refreshCloudflareShareUrls();
+            tunnelStarting = false;
+            return getTunnelState();
         }
 
         refreshCloudflareShareUrls();
@@ -2489,11 +2566,8 @@ export async function startTunnel(options: {
             if (ok) {
                 tunnelVerifiedUrl = tunnelPublicUrl;
             } else {
-                const modeFailed = options.mode;
                 await stopTunnel();
-                tunnelLastError = modeFailed === "quick"
-                    ? "Cloudflare Quick Tunnel no publicó DNS (NXDOMAIN). Reintenta o usa WebRTC / Gofile."
-                    : "El dominio del Named Tunnel no respondió en /health.";
+                tunnelLastError = "El dominio del Named Tunnel no respondió en /health.";
             }
         }
         tunnelStarting = false;
@@ -2571,7 +2645,7 @@ async function waitForDnsViaDoh(hostname: string, maxWaitMs = 14000): Promise<st
 
     // Initial delay so cloudflared has time to publish the A record before querying
     // (prevents caching a negative NXDOMAIN on recursive resolvers).
-    const initialDelay = Math.min(1500, Math.max(0, deadline - Date.now() - 1000));
+    const initialDelay = Math.min(2500, Math.max(0, deadline - Date.now() - 1000));
     if (initialDelay > 0) {
         await new Promise(r => setTimeout(r, initialDelay));
     }
@@ -2623,7 +2697,7 @@ export async function waitForUrlReady(targetUrl: string, maxWaitMs = 25000): Pro
     // with normal TLS SNI to avoid local NXDOMAIN negative cache.
     let pinnedIp: string | null = null;
     if (isHttps && !isLocalHost && (!tunnelVerifiedUrl || !targetUrl.startsWith(tunnelVerifiedUrl))) {
-        pinnedIp = await waitForDnsViaDoh(parsed.hostname, Math.min(14000, Math.floor(maxWaitMs * 0.6)));
+        pinnedIp = await waitForDnsViaDoh(parsed.hostname, Math.min(16000, Math.floor(maxWaitMs * 0.72)));
     }
 
     const transport = isHttps ? https : http;
@@ -2893,7 +2967,572 @@ export function setHidePreviewNames(hide: boolean) {
     hideFilenameInCrawlerPreview = hide;
 }
 
+// ============================================================================
+// Loopback-only ffmpeg remux/transcode proxy for inline MKV/AVI/TS playback
+// inside Discord chat (Pomf2, VikingFile direct, Litterbox, and WebRTC proxy)
+// ============================================================================
+
+function isAllowedRemoteStreamUrl(rawUrl: string): boolean {
+    try {
+        const u = new URL(rawUrl);
+        if (u.protocol === "http:" && u.hostname === "127.0.0.1" && u.pathname.startsWith("/p2p-proxy/")) {
+            return true;
+        }
+        if (u.protocol !== "https:") return false;
+        const h = u.hostname.toLowerCase();
+        return (
+            h === "pomf2.lain.la" ||
+            h === "litter.catbox.moe" ||
+            h === "vikingfile.com" ||
+            h.endsWith(".vikingfile.com") ||
+            h === "vik1ngf1le.online" ||
+            h.endsWith(".vik1ngf1le.online")
+        );
+    } catch {
+        return false;
+    }
+}
+
+async function handleRemoteProbeRoute(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsed: URL
+) {
+    const corsHeaders = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, OPTIONS",
+        "Cache-Control": "no-store"
+    };
+    if (!isLoopbackOnlyReq(req)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ duration: 0 }));
+        return;
+    }
+    if (req.method === "OPTIONS") {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+    }
+    const targetUrl = parsed.searchParams.get("u") || "";
+    if (!isAllowedRemoteStreamUrl(targetUrl)) {
+        res.writeHead(400, { ...corsHeaders, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ duration: 0 }));
+        return;
+    }
+    const ffprobe = await findMediaBinary("ffprobe");
+    if (!ffprobe) {
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ duration: 0 }));
+        return;
+    }
+    const duration = await new Promise<number>(resolve => {
+        const proc = spawn(
+            ffprobe,
+            ["-v", "error", "-user_agent", "Mozilla/5.0 DiscordP2P", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", targetUrl],
+            { stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
+        );
+        let out = "";
+        const timer = setTimeout(() => {
+            try { proc.kill("SIGKILL"); } catch { /* ignore */ }
+            resolve(0);
+        }, 12000);
+        proc.stdout?.on("data", c => { out += Buffer.from(c).toString("utf8"); });
+        proc.once("close", () => {
+            clearTimeout(timer);
+            const n = Number(out.trim());
+            resolve(Number.isFinite(n) && n > 0 ? n : 0);
+        });
+        proc.once("error", () => {
+            clearTimeout(timer);
+            resolve(0);
+        });
+    });
+    res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+    res.end(JSON.stringify({ duration }));
+}
+
+async function handleRemoteStreamRoute(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsed: URL
+) {
+    const corsHeaders = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Cache-Control": "no-store"
+    };
+    if (!isLoopbackOnlyReq(req)) {
+        res.writeHead(403, { "Content-Type": "text/plain" });
+        res.end("Forbidden");
+        return;
+    }
+    if (req.method === "OPTIONS") {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+    }
+    const targetUrl = parsed.searchParams.get("u") || "";
+    if (!isAllowedRemoteStreamUrl(targetUrl)) {
+        res.writeHead(400, { ...corsHeaders, "Content-Type": "text/plain" });
+        res.end("URL no permitida");
+        return;
+    }
+    const ffmpeg = await findMediaBinary("ffmpeg");
+    if (!ffmpeg) {
+        res.writeHead(501, { ...corsHeaders, "Content-Type": "text/plain" });
+        res.end("ffmpeg no disponible");
+        return;
+    }
+    const startSec = Math.max(0, Number(parsed.searchParams.get("t") || 0) || 0);
+    const forceCompat = parsed.searchParams.get("compat") === "1";
+
+    const buildArgs = (encoder: "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264", copyVideo: boolean): string[] => {
+        const args: string[] = [
+            "-hide_banner", "-loglevel", "error",
+            "-user_agent", "Mozilla/5.0 DiscordP2P",
+            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"
+        ];
+        if (startSec > 0) args.push("-ss", String(startSec));
+        args.push("-i", targetUrl, "-map", "0:v:0", "-map", "0:a:0?");
+        if (copyVideo) {
+            args.push("-c:v", "copy");
+        } else if (encoder === "h264_nvenc") {
+            args.push("-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "20", "-pix_fmt", "yuv420p");
+        } else if (encoder === "h264_amf") {
+            args.push("-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-pix_fmt", "yuv420p");
+        } else if (encoder === "h264_qsv") {
+            args.push("-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "20", "-pix_fmt", "yuv420p");
+        } else {
+            args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p");
+        }
+        args.push(
+            "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k", "-af", "aresample=async=1:first_pts=0",
+            "-avoid_negative_ts", "make_zero",
+            "-muxdelay", "0", "-muxpreload", "0",
+            "-max_muxing_queue_size", "1024",
+            "-flush_packets", "1",
+            "-frag_duration", "500000",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+            "-f", "mp4",
+            "pipe:1"
+        );
+        return args;
+    };
+
+    const encoder = forceCompat ? await probeBestH264Encoder() : "libx264";
+    let activeProc: ChildProcess | null = null;
+    let clientClosed = false;
+    const cleanup = () => {
+        clientClosed = true;
+        if (activeProc && !activeProc.killed) {
+            activeFfmpegProcs.delete(activeProc);
+            try { activeProc.kill("SIGKILL"); } catch { /* ignore */ }
+        }
+    };
+    res.on("close", cleanup);
+
+    const runAttempt = (enc: "h264_nvenc" | "h264_amf" | "h264_qsv" | "libx264", copyVideo: boolean, allowFallback: boolean) => {
+        if (clientClosed || res.destroyed) return;
+        const proc = spawn(ffmpeg, buildArgs(enc, copyVideo), { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        activeProc = proc;
+        activeFfmpegProcs.add(proc);
+        let sentHeaders = false;
+        let ended = false;
+
+        proc.stdout?.on("data", chunk => {
+            if (clientClosed || res.destroyed) return;
+            if (!sentHeaders) {
+                sentHeaders = true;
+                res.writeHead(200, {
+                    ...corsHeaders,
+                    "Content-Type": "video/mp4",
+                    "X-Accel-Buffering": "no"
+                });
+            }
+            if (!res.writableEnded) res.write(chunk);
+        });
+        proc.once("close", code => {
+            if (ended) return;
+            ended = true;
+            activeFfmpegProcs.delete(proc);
+            if (clientClosed || res.destroyed) return;
+            if (!sentHeaders && allowFallback) {
+                if (copyVideo) {
+                    void probeBestH264Encoder().then(best => runAttempt(best, false, true));
+                    return;
+                }
+                if (enc !== "libx264") {
+                    runAttempt("libx264", false, false);
+                    return;
+                }
+            }
+            if (!sentHeaders) {
+                res.writeHead(502, { ...corsHeaders, "Content-Type": "text/plain" });
+                res.end(`ffmpeg error (${code ?? "?"})`);
+            } else if (!res.writableEnded) {
+                res.end();
+            }
+        });
+        proc.once("error", () => {
+            if (ended) return;
+            ended = true;
+            activeFfmpegProcs.delete(proc);
+            if (!clientClosed && !sentHeaders && !res.destroyed) {
+                res.writeHead(502, { ...corsHeaders, "Content-Type": "text/plain" });
+                res.end("No se pudo ejecutar ffmpeg");
+            }
+        });
+    };
+
+    runAttempt(encoder, !forceCompat, true);
+}
+
+// ============================================================================
+// Loopback-only HTTP Range proxy for inline WebRTC P2P video playback in chat
+// (Never accessible via Cloudflare tunnel; zero full-file RAM buffering)
+// ============================================================================
+
+interface P2pProxyRangeReq {
+    reqId: string;
+    start: number;
+    end: number;
+    res: http.ServerResponse;
+    headersSent: boolean;
+    closed: boolean;
+}
+
+interface P2pProxySession {
+    streamId: string;
+    filename: string;
+    size: number;
+    mimeType: string;
+    createdAt: number;
+    lastAccessAt: number;
+    queue: Array<{ reqId: string; start: number; end: number; }>;
+    abortedIds: string[];
+    waiter: ((payload: { req?: { reqId: string; start: number; end: number; }; abortedIds: string[]; closed?: boolean; }) => void) | null;
+    waiterTimer: NodeJS.Timeout | null;
+    ranges: Map<string, P2pProxyRangeReq>;
+}
+
+const p2pProxySessions = new Map<string, P2pProxySession>();
+
+function isLoopbackOnlyReq(req: http.IncomingMessage): boolean {
+    const remote = req.socket.remoteAddress || "";
+    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    if (!isLoopback) return false;
+    if (req.headers["cf-ray"] || req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"]) {
+        return false;
+    }
+    return true;
+}
+
+function guessP2pVideoMime(filename: string, fallback?: string): string {
+    if (fallback && fallback !== "application/octet-stream") return fallback;
+    const ext = filename.toLowerCase().split(".").pop() || "";
+    if (ext === "mp4" || ext === "m4v") return "video/mp4";
+    if (ext === "webm") return "video/webm";
+    if (ext === "mkv") return "video/x-matroska";
+    if (ext === "mov") return "video/quicktime";
+    if (ext === "ogv") return "video/ogg";
+    if (ext === "avi") return "video/x-msvideo";
+    if (ext === "ts" || ext === "m2ts") return "video/mp2t";
+    return fallback || "application/octet-stream";
+}
+
+function flushP2pProxyWaiter(session: P2pProxySession) {
+    if (!session.waiter) return;
+    if (!session.queue.length && !session.abortedIds.length) return;
+    const w = session.waiter;
+    session.waiter = null;
+    if (session.waiterTimer) {
+        clearTimeout(session.waiterTimer);
+        session.waiterTimer = null;
+    }
+    const req = session.queue.shift();
+    const abortedIds = session.abortedIds.splice(0);
+    w({ req, abortedIds });
+}
+
+export async function createP2pStreamProxy(input: {
+    filename: string;
+    size: number;
+    mimeType?: string;
+}): Promise<{ streamId: string; port: number; url: string; baseUrl: string; }> {
+    const { port } = await ensureHttpServer();
+    // Prune stale sessions older than 30 min
+    const now = Date.now();
+    for (const [id, sess] of p2pProxySessions.entries()) {
+        if (now - sess.lastAccessAt > 30 * 60 * 1000) {
+            closeP2pStreamProxy(id);
+        }
+    }
+    const streamId = generateToken(14);
+    const filename = (input.filename || "video.mp4").replace(/[\\/]/g, "_");
+    const size = Math.max(0, Number(input.size) || 0);
+    const mimeType = guessP2pVideoMime(filename, input.mimeType);
+    p2pProxySessions.set(streamId, {
+        streamId,
+        filename,
+        size,
+        mimeType,
+        createdAt: now,
+        lastAccessAt: now,
+        queue: [],
+        abortedIds: [],
+        waiter: null,
+        waiterTimer: null,
+        ranges: new Map()
+    });
+    const baseUrl = `http://127.0.0.1:${port}`;
+    return {
+        streamId,
+        port,
+        baseUrl,
+        url: `${baseUrl}/p2p-proxy/${streamId}/${encodeURIComponent(filename)}`
+    };
+}
+
+export function closeP2pStreamProxy(streamId: string): boolean {
+    const session = p2pProxySessions.get(streamId);
+    if (!session) return false;
+    p2pProxySessions.delete(streamId);
+    if (session.waiter) {
+        const w = session.waiter;
+        session.waiter = null;
+        if (session.waiterTimer) {
+            clearTimeout(session.waiterTimer);
+            session.waiterTimer = null;
+        }
+        w({ abortedIds: [], closed: true });
+    }
+    for (const r of session.ranges.values()) {
+        r.closed = true;
+        try { r.res.destroy(); } catch { /* ignore */ }
+    }
+    session.ranges.clear();
+    return true;
+}
+
+async function handleP2pProxyRoute(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsed: URL
+) {
+    if (!isLoopbackOnlyReq(req)) {
+        res.writeHead(403, { "Content-Type": "text/plain" });
+        res.end("Forbidden");
+        return;
+    }
+
+    const corsHeaders = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Range, X-DP2P-Done",
+        "Cache-Control": "no-store"
+    };
+    if (req.method === "OPTIONS") {
+        res.writeHead(204, corsHeaders);
+        res.end();
+        return;
+    }
+
+    const pollM = /^\/p2p-proxy-poll\/([A-Za-z0-9_-]{8,64})$/.exec(parsed.pathname);
+    if (pollM) {
+        const session = p2pProxySessions.get(pollM[1]);
+        if (!session) {
+            res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+            res.end(JSON.stringify({ closed: true, abortedIds: [] }));
+            return;
+        }
+        session.lastAccessAt = Date.now();
+        if (session.queue.length || session.abortedIds.length) {
+            const nextReq = session.queue.shift();
+            const abortedIds = session.abortedIds.splice(0);
+            res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+            res.end(JSON.stringify({ req: nextReq, abortedIds }));
+            return;
+        }
+        if (session.waiter) {
+            const prev = session.waiter;
+            if (session.waiterTimer) clearTimeout(session.waiterTimer);
+            session.waiter = null;
+            session.waiterTimer = null;
+            prev({ abortedIds: [] });
+        }
+        await new Promise<void>(resolve => {
+            session.waiter = payload => {
+                if (!res.writableEnded) {
+                    res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+                    res.end(JSON.stringify(payload));
+                }
+                resolve();
+            };
+            session.waiterTimer = setTimeout(() => {
+                if (session.waiter) {
+                    const w = session.waiter;
+                    session.waiter = null;
+                    session.waiterTimer = null;
+                    w({ abortedIds: [] });
+                }
+            }, 20000);
+            res.once("close", () => {
+                if (session.waiterTimer) {
+                    clearTimeout(session.waiterTimer);
+                    session.waiterTimer = null;
+                }
+                session.waiter = null;
+                resolve();
+            });
+        });
+        return;
+    }
+
+    const dataM = /^\/p2p-proxy-data\/([A-Za-z0-9_-]{8,64})\/([A-Za-z0-9_-]{4,64})$/.exec(parsed.pathname);
+    if (dataM && req.method === "POST") {
+        const session = p2pProxySessions.get(dataM[1]);
+        const rangeReq = session?.ranges.get(dataM[2]);
+        if (!session || !rangeReq || rangeReq.closed) {
+            req.resume();
+            res.writeHead(404, { ...corsHeaders, "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false }));
+            return;
+        }
+        session.lastAccessAt = Date.now();
+        if (!rangeReq.headersSent) {
+            rangeReq.headersSent = true;
+            rangeReq.res.writeHead(206, {
+                "Accept-Ranges": "bytes",
+                "Content-Type": session.mimeType,
+                "Content-Length": String(rangeReq.end - rangeReq.start + 1),
+                "Content-Range": `bytes ${rangeReq.start}-${rangeReq.end}/${session.size}`,
+                "Cache-Control": "no-store",
+                "Access-Control-Allow-Origin": "*",
+                "X-Content-Type-Options": "nosniff"
+            });
+        }
+        req.on("data", (chunk: Buffer) => {
+            if (!rangeReq.closed && !rangeReq.res.writableEnded) {
+                rangeReq.res.write(chunk);
+            }
+        });
+        req.once("end", () => {
+            if (req.headers["x-dp2p-done"] === "1" && !rangeReq.closed && !rangeReq.res.writableEnded) {
+                rangeReq.closed = true;
+                session.ranges.delete(rangeReq.reqId);
+                rangeReq.res.end();
+            }
+            res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+    }
+
+    const endM = /^\/p2p-proxy-end\/([A-Za-z0-9_-]{8,64})\/([A-Za-z0-9_-]{4,64})$/.exec(parsed.pathname);
+    if (endM && req.method === "POST") {
+        const session = p2pProxySessions.get(endM[1]);
+        const rangeReq = session?.ranges.get(endM[2]);
+        if (session && rangeReq && !rangeReq.closed) {
+            rangeReq.closed = true;
+            session.ranges.delete(rangeReq.reqId);
+            if (!rangeReq.res.writableEnded) rangeReq.res.end();
+        }
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+    }
+
+    const errM = /^\/p2p-proxy-error\/([A-Za-z0-9_-]{8,64})\/([A-Za-z0-9_-]{4,64})$/.exec(parsed.pathname);
+    if (errM && req.method === "POST") {
+        const session = p2pProxySessions.get(errM[1]);
+        const rangeReq = session?.ranges.get(errM[2]);
+        if (session && rangeReq && !rangeReq.closed) {
+            rangeReq.closed = true;
+            session.ranges.delete(rangeReq.reqId);
+            try {
+                if (!rangeReq.headersSent) {
+                    rangeReq.res.writeHead(502, { "Content-Type": "text/plain" });
+                    rangeReq.res.end("WebRTC range error");
+                } else {
+                    rangeReq.res.destroy();
+                }
+            } catch { /* ignore */ }
+        }
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+    }
+
+    const closeM = /^\/p2p-proxy-close\/([A-Za-z0-9_-]{8,64})$/.exec(parsed.pathname);
+    if (closeM && req.method === "POST") {
+        closeP2pStreamProxy(closeM[1]);
+        res.writeHead(200, { ...corsHeaders, "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+    }
+
+    const streamM = /^\/p2p-proxy\/([A-Za-z0-9_-]{8,64})(?:\/.*)?$/.exec(parsed.pathname);
+    if (!streamM) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Not found");
+        return;
+    }
+    const session = p2pProxySessions.get(streamM[1]);
+    if (!session || session.size <= 0) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Stream no disponible");
+        return;
+    }
+    session.lastAccessAt = Date.now();
+
+    const rangeHeader = req.headers.range || "";
+    let start = 0;
+    let end = Math.min(session.size - 1, 2 * 1024 * 1024 - 1);
+    const rm = /bytes=(\d*)-(\d*)/i.exec(rangeHeader);
+    if (rm) {
+        start = rm[1] ? Math.max(0, Math.min(session.size - 1, parseInt(rm[1], 10))) : 0;
+        if (rm[2]) {
+            end = Math.max(start, Math.min(session.size - 1, parseInt(rm[2], 10)));
+        } else {
+            const win = start === 0 ? 2 * 1024 * 1024 : 4 * 1024 * 1024;
+            end = Math.min(session.size - 1, start + win - 1);
+        }
+    }
+
+    if (req.method === "HEAD") {
+        res.writeHead(206, {
+            "Accept-Ranges": "bytes",
+            "Content-Type": session.mimeType,
+            "Content-Length": String(end - start + 1),
+            "Content-Range": `bytes ${start}-${end}/${session.size}`,
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*"
+        });
+        res.end();
+        return;
+    }
+
+    const reqId = generateToken(10);
+    const rangeReq: P2pProxyRangeReq = { reqId, start, end, res, headersSent: false, closed: false };
+    session.ranges.set(reqId, rangeReq);
+    session.queue.push({ reqId, start, end });
+    flushP2pProxyWaiter(session);
+
+    res.once("close", () => {
+        if (!rangeReq.closed) {
+            rangeReq.closed = true;
+            session.ranges.delete(reqId);
+            session.queue = session.queue.filter(q => q.reqId !== reqId);
+            session.abortedIds.push(reqId);
+            flushP2pProxyWaiter(session);
+        }
+    });
+}
+
 app.once("before-quit", () => {
+    for (const id of Array.from(p2pProxySessions.keys())) {
+        closeP2pStreamProxy(id);
+    }
     for (const proc of activeFfmpegProcs) {
         try { proc.kill("SIGKILL"); } catch { /* ignore */ }
     }

@@ -24,30 +24,44 @@ export const WATCH_PLAYER_JS = `(() => {
 
   const encodedName = encodeURIComponent(FILENAME);
   const encodedToken = encodeURIComponent(TOKEN);
+  const APP_BASE = (() => {
+    try {
+      const m = /^(.*?\\/p2p\\/app)(?:\\/|$)/i.exec(window.location.pathname || "");
+      return m ? m[1] : "";
+    } catch {
+      return "";
+    }
+  })();
   const DIRECT_URL = ENTRY_PATH
-    ? withAuth("/dl-entry/" + encodedToken + "?path=" + encodeURIComponent(ENTRY_PATH) + "&inline=1")
-    : withAuth("/dl/" + encodedToken + "/" + encodedName + "?inline=1");
-  const META_URL = withAuth(withEntry("/meta/" + encodedToken));
-  const OSUBS_URL = withAuth(withEntry("/osubs/" + encodedToken));
-  const PREVIEW_BASE = "/preview/" + encodedToken;
-  const STREAM_BASE = "/stream/" + encodedToken;
-  const HLS_BASE = "/hls/" + encodedToken;
-  const ROOM_URL = "/room/" + encodedToken;
-  const ROOM_EVENTS_URL = "/room/" + encodedToken + "/events";
-  const STATS_URL = "/stats/" + encodedToken;
-  const M3U_URL = withAuth("/m3u/" + encodedToken + "/" + encodedName + ".m3u");
+    ? withAuth(APP_BASE + "/dl-entry/" + encodedToken + "?path=" + encodeURIComponent(ENTRY_PATH) + "&inline=1")
+    : withAuth(APP_BASE + "/dl/" + encodedToken + "/" + encodedName + "?inline=1");
+  const META_URL = withAuth(withEntry(APP_BASE + "/meta/" + encodedToken));
+  const OSUBS_URL = withAuth(withEntry(APP_BASE + "/osubs/" + encodedToken));
+  const PREVIEW_BASE = APP_BASE + "/preview/" + encodedToken;
+  const STREAM_BASE = APP_BASE + "/stream/" + encodedToken;
+  const HLS_BASE = APP_BASE + "/hls/" + encodedToken;
+  const ROOM_URL = APP_BASE + "/room/" + encodedToken;
+  const ROOM_EVENTS_URL = APP_BASE + "/room/" + encodedToken + "/events";
+  const STATS_URL = APP_BASE + "/stats/" + encodedToken;
+  const M3U_URL = withAuth(APP_BASE + "/m3u/" + encodedToken + "/" + encodedName + ".m3u");
   const RPC_BRIDGE_URL = "http://127.0.0.1:6489/rpc";
-  const RPC_SAME_ORIGIN_URL = "/rpc-local/" + encodedToken;
+  const RPC_SAME_ORIGIN_URL = APP_BASE + "/rpc-local/" + encodedToken;
 
   const dlCircleBtn = document.getElementById("dlCircleBtn");
   const backExplorerBtn = document.getElementById("backExplorerBtn");
+  if (dlCircleBtn && APP_BASE && !ENTRY_PATH) {
+    const rawHref = dlCircleBtn.getAttribute("href") || "";
+    if (rawHref.startsWith("/") && !rawHref.startsWith(APP_BASE + "/")) {
+      dlCircleBtn.href = APP_BASE + rawHref;
+    }
+  }
   if (ENTRY_PATH) {
     if (dlCircleBtn) {
-      dlCircleBtn.href = withAuth("/dl-entry/" + encodedToken + "?path=" + encodeURIComponent(ENTRY_PATH));
+      dlCircleBtn.href = withAuth(APP_BASE + "/dl-entry/" + encodedToken + "?path=" + encodeURIComponent(ENTRY_PATH));
       dlCircleBtn.setAttribute("download", FILENAME);
     }
     if (backExplorerBtn) {
-      backExplorerBtn.href = withAuth("/watch/" + encodedToken);
+      backExplorerBtn.href = withAuth(APP_BASE + "/watch/" + encodedToken);
       backExplorerBtn.style.display = "inline-flex";
     }
   }
@@ -551,7 +565,10 @@ export const WATCH_PLAYER_JS = `(() => {
   const fetchAndParseSubtitle = async sub => {
     const cached = subCuesCache.get(sub.index);
     if (cached) return cached;
-    const resp = await fetch(withAuth(sub.url));
+    const subUrl = (typeof sub.url === "string" && sub.url.startsWith("/") && APP_BASE && !sub.url.startsWith(APP_BASE + "/"))
+      ? (APP_BASE + sub.url)
+      : sub.url;
+    const resp = await fetch(withAuth(subUrl));
     if (!resp.ok) throw new Error("Sub fetch failed");
     const raw = await resp.text();
     const cues = parseVttCues(raw);
@@ -851,7 +868,7 @@ export const WATCH_PLAYER_JS = `(() => {
     if (hlsScriptPromise) return hlsScriptPromise;
     hlsScriptPromise = new Promise(resolve => {
       const s = document.createElement("script");
-      s.src = "/hls.min.js";
+      s.src = APP_BASE + "/hls.min.js";
       s.async = true;
       s.onload = () => resolve(Boolean(window.Hls));
       s.onerror = () => resolve(false);
@@ -2790,7 +2807,7 @@ export const WATCH_PLAYER_JS = `(() => {
   };
   if (mobileMoreBtn) {
     mobileMoreBtn.onclick = () => {
-      const dlUrl = dlCircleBtn ? dlCircleBtn.href : withAuth("/dl/" + encodedToken + "/" + encodedName);
+      const dlUrl = dlCircleBtn ? dlCircleBtn.href : withAuth(APP_BASE + "/dl/" + encodedToken + "/" + encodedName);
       const items = [
         { header: "Opciones" },
         {
@@ -3075,7 +3092,7 @@ export const WATCH_PLAYER_JS = `(() => {
       bar.innerHTML = '<div class="gallery-title"></div><div class="gallery-actions"><a class="gal-btn primary" download>Descargar PDF</a></div>';
       bar.querySelector(".gallery-title").textContent = FILENAME + (FILE_SIZE ? (" • " + FILE_SIZE) : "");
       const dl = bar.querySelector("a");
-      dl.href = withAuth("/dl/" + encodedToken + "/" + encodedName + "?download=1");
+      dl.href = withAuth(APP_BASE + "/dl/" + encodedToken + "/" + encodedName + "?download=1");
       const frame = document.createElement("iframe");
       frame.className = "pdf-frame";
       frame.src = DIRECT_URL;
@@ -3153,9 +3170,9 @@ export const WATCH_PLAYER_JS = `(() => {
       const vidListBtn = vidAside.querySelector('[data-vmode="list"]');
       const vidPostersBtn = vidAside.querySelector('[data-vmode="posters"]');
 
-      const FULL_ZIP_URL = withAuth("/dl/" + encodedToken + "/" + encodedName + "?download=1");
-      const DL_ENTRY_BASE = "/dl-entry/" + encodedToken;
-      const DL_ZIP_POST = withAuth("/dl-zip/" + encodedToken);
+      const FULL_ZIP_URL = withAuth(APP_BASE + "/dl/" + encodedToken + "/" + encodedName + "?download=1");
+      const DL_ENTRY_BASE = APP_BASE + "/dl-entry/" + encodedToken;
+      const DL_ZIP_POST = withAuth(APP_BASE + "/dl-zip/" + encodedToken);
 
       shell.appendChild(card);
       shell.appendChild(vidAside);
@@ -3208,7 +3225,7 @@ export const WATCH_PLAYER_JS = `(() => {
       const dlRowSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v13"/><path d="m6 11 6 6 6-6"/><path d="M5 20h14"/></svg>';
       const miniPlaySvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7-11-7Z"/></svg>';
       const openEntryInPlayer = relPath => {
-        window.location.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(relPath));
+        window.location.href = withAuth(APP_BASE + "/watch/" + encodedToken + "?entry=" + encodeURIComponent(relPath));
       };
 
       let viewMode = "list";
@@ -3311,7 +3328,7 @@ export const WATCH_PLAYER_JS = `(() => {
             for (const item of withPoster) {
               const a = document.createElement("a");
               a.className = "vid-poster-card";
-              a.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(item.vf.path));
+              a.href = withAuth(APP_BASE + "/watch/" + encodedToken + "?entry=" + encodeURIComponent(item.vf.path));
               a.title = item.vf.name;
               const img = document.createElement("img");
               img.src = item.info.posterUrl;
@@ -3337,7 +3354,7 @@ export const WATCH_PLAYER_JS = `(() => {
             for (const item of withoutPoster) {
               const a = document.createElement("a");
               a.className = "vid-min-item";
-              a.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(item.vf.path));
+              a.href = withAuth(APP_BASE + "/watch/" + encodedToken + "?entry=" + encodeURIComponent(item.vf.path));
               a.title = item.vf.name;
               a.innerHTML = '<span class="vid-min-play">' + miniPlaySvg + '</span><span class="vid-min-name"></span><span class="vid-min-sz"></span>';
               a.querySelector(".vid-min-name").textContent = item.vf.name.replace(VIDEO_FILE_RE, "");
@@ -3351,7 +3368,7 @@ export const WATCH_PLAYER_JS = `(() => {
         for (const vf of videoFiles) {
           const a = document.createElement("a");
           a.className = "vid-min-item";
-          a.href = withAuth("/watch/" + encodedToken + "?entry=" + encodeURIComponent(vf.path));
+          a.href = withAuth(APP_BASE + "/watch/" + encodedToken + "?entry=" + encodeURIComponent(vf.path));
           a.title = vf.name;
           a.innerHTML = '<span class="vid-min-play">' + miniPlaySvg + '</span><span class="vid-min-name"></span><span class="vid-min-sz"></span>';
           a.querySelector(".vid-min-name").textContent = vf.name.replace(VIDEO_FILE_RE, "");
@@ -3743,7 +3760,7 @@ export const WATCH_PLAYER_JS = `(() => {
       card.className = "gal-card";
       card.innerHTML = '<div class="gal-head"><div><div class="gal-name"></div><div class="gal-meta">Cargando vista previa de texto...</div></div><div class="gal-head-acts"><button type="button" class="gal-btn copy-code">Copiar</button><a class="gal-btn primary" download>Descargar</a></div></div><pre class="code-pre"></pre>';
       card.querySelector(".gal-name").textContent = FILENAME;
-      card.querySelector("a").href = withAuth("/dl/" + encodedToken + "/" + encodedName + "?download=1");
+      card.querySelector("a").href = withAuth(APP_BASE + "/dl/" + encodedToken + "/" + encodedName + "?download=1");
       wrap.appendChild(card);
       viewerPanel.appendChild(wrap);
 
@@ -4009,7 +4026,9 @@ export function renderPinPromptHtml(params: {
       e.preventDefault();
       err.textContent = "";
       try {
-        const r = await fetch("/auth/${safeToken}", {
+        const appBaseMatch = /^(.*?\/p2p\/app)(?:\/|$)/i.exec(window.location.pathname || "");
+        const appBase = appBaseMatch ? appBaseMatch[1] : "";
+        const r = await fetch(appBase + "/auth/${safeToken}", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ pin: inp.value })

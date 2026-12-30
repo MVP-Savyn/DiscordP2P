@@ -16,7 +16,6 @@ const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame")
 
 export function SettingsPanel() {
     const state = usePluginState();
-    const [busy, setBusy] = useState(false);
     const [fwStatus, setFwStatus] = useState<FirewallStatus | null>(null);
     const [fwBusy, setFwBusy] = useState(false);
 
@@ -55,70 +54,28 @@ export function SettingsPanel() {
         !(ignorePlugin?.listMode === 0 && ignoredIds.includes(appId))
     );
 
-    async function handleInstallCf() {
-        setBusy(true);
-        try {
-            await controller.installCloudflared();
-            showToast({ text: "cloudflared instalado correctamente", variant: "success" });
-        } catch (err: any) {
-            showToast({ text: err?.message || "Error descargando cloudflared", variant: "critical" });
-        } finally {
-            setBusy(false);
-        }
-    }
-
-    async function handleToggleTunnel() {
-        setBusy(true);
-        try {
-            if (state.tunnel.running) {
-                await controller.stopTunnel();
-                showToast({ text: "Túnel detenido", variant: "success" });
-            } else {
-                await controller.ensureTunnelStarted();
-                showToast({ text: "Túnel iniciado", variant: "success" });
-            }
-        } catch (err: any) {
-            showToast({ text: err?.message || "Error con el túnel", variant: "critical" });
-        } finally {
-            setBusy(false);
-        }
-    }
-
     return (
         <Card variant="normal" defaultPadding className={Margins.bottom16}>
             <Heading>Estado de DiscordP2P</Heading>
             <Paragraph className={Margins.top8} style={{ color: "var(--text-muted)" }}>
-                100% gratuito sin tarjetas ni servidores de pago: usa Cloudflare Tunnel (oculta tu IP y caduca al reiniciar), Pomf2 (vídeo directo), Gofile, VikingFile o WebRTC P2P directo.
+                100% gratuito sin tarjetas ni servidores de pago: usa P2P Directo híbrido (Iroh QUIC entre usuarios DiscordP2P + WebRTC universal en navegador), Pomf2 (vídeo directo), Gofile y VikingFile.
             </Paragraph>
 
             <div className="vc-dp2p-row-actions" style={{ marginTop: 12 }}>
-                <span className={`vc-dp2p-pill ${state.tunnel.cloudflaredInstalled ? "vc-dp2p-pill-ok" : "vc-dp2p-pill-warn"}`}>
-                    cloudflared: {state.tunnel.cloudflaredInstalled ? "Instalado" : "No encontrado"}
-                </span>
-                <span className={`vc-dp2p-pill ${state.tunnel.running ? "vc-dp2p-pill-ok" : "vc-dp2p-pill-warn"}`}>
-                    Túnel: {state.tunnel.running ? state.tunnel.publicUrl : "Detenido"}
+                <span className={`vc-dp2p-pill ${state.iroh.running ? "vc-dp2p-pill-ok" : "vc-dp2p-pill-warn"}`}>
+                    Motor Iroh P2P: {state.iroh.running ? "Activo" : (state.iroh.available ? "Iniciando" : "No instalado (usando WebRTC)")}
                 </span>
                 {fwStatus?.supported && fwStatus.allowed && (
                     <span className="vc-dp2p-pill vc-dp2p-pill-ok">
-                        Firewall P2P: Permitido ✓
+                        Firewall P2P: Permitido
                     </span>
                 )}
             </div>
 
             <div className="vc-dp2p-row-actions" style={{ marginTop: 12 }}>
-                {!state.tunnel.cloudflaredInstalled ? (
-                    <Button size="small" variant="primary" onClick={handleInstallCf} disabled={busy}>
-                        Instalar cloudflared
-                    </Button>
-                ) : (
-                    <Button size="small" variant="secondary" onClick={handleToggleTunnel} disabled={busy}>
-                        {state.tunnel.running ? "Detener túnel" : "Probar / Iniciar túnel"}
-                    </Button>
-                )}
-
                 {fwStatus?.supported && !fwStatus.allowed && (
                     <Button size="small" variant="primary" onClick={handleAllowFirewall} disabled={fwBusy}>
-                        {fwBusy ? "Esperando UAC…" : "Permitir en Firewall (P2P)"}
+                        {fwBusy ? "Esperando UAC..." : "Permitir en Firewall (P2P)"}
                     </Button>
                 )}
 

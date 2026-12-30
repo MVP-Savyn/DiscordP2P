@@ -16,7 +16,7 @@ import {
     FluxDispatcher,
     GuildStore,
     Menu,
-    NavigationRouter,
+    MessageStore,
     PermissionsBits,
     PermissionStore,
     ReactDOM,
@@ -31,6 +31,7 @@ import {
     useState
 } from "@webpack/common";
 
+import { getChatUpload, registerChatUpload, removeChatUpload, updateChatUpload } from "./chatUploads";
 import { ActiveSharesPopover, openActiveSharesModal } from "./components/ActiveSharesModal";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ShareAttachmentCard } from "./components/ShareAttachmentCard";
@@ -46,9 +47,122 @@ import {
 } from "./controller";
 import { PROVIDER_META, settings } from "./settings";
 import { refreshBrowserRpcNow, startBrowserRpcSync, stopBrowserRpcSync } from "./rpcClient";
-import type { ShareProviderId, ShareRecord, ShareSecurityOptions, UploadProgress, WebFolderEntryMeta } from "./types";
+import type { ShareProviderId, ShareRecord, ShareSecurityOptions, WebFolderEntryMeta } from "./types";
 
-const PROVIDER_ORDER: ShareProviderId[] = ["cloudflare", "pomf2", "gofile", "vikingfile", "webrtc"];
+const PROVIDER_ORDER: ShareProviderId[] = ["gofile", "pomf2", "webrtc", "vikingfile"];
+
+function GoFileBrandIcon({ size = 24 }: { size?: number; }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path d="M2 12.5H13L10.5 14.2H2Z" fill="#E5E7EB" />
+            <path d="M5 16H12L10.2 17.5H5Z" fill="#E5E7EB" />
+            <path d="M12.5 8.5H26.5L30.5 12.5V22H12.5V8.5Z" fill="#F3F4F6" />
+            <path d="M26.5 8.5L30.5 12.5H27.3C26.85 12.5 26.5 12.15 26.5 11.7V8.5Z" fill="#CBD5E1" />
+            <path d="M2 22.2H11.2L10.6 24H2Z" fill="#EAB308" />
+            <path d="M4.5 26.2H11.5L11 27.8H4.5Z" fill="#EAB308" />
+            <path d="M9.5 17.2H17.5L19.6 15.2H32.5L29.6 29.5H11.2L9.5 17.2Z" fill="#F59E0B" />
+        </svg>
+    );
+}
+
+function Pomf2BrandIcon({ size = 24 }: { size?: number; }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <rect x="3" y="6.5" width="30" height="23" rx="6" fill="#38BDF8" />
+            <rect x="5.5" y="9" width="25" height="15" rx="3.5" fill="#1E293B" />
+            <path d="M15.2 12.5L22.8 16.5L15.2 20.5V12.5Z" fill="#FFFFFF" />
+            <rect x="6.5" y="25.5" width="14" height="2.2" rx="1.1" fill="#F59E0B" />
+            <rect x="21.8" y="25.5" width="7.7" height="2.2" rx="1.1" fill="rgba(255,255,255,0.45)" />
+        </svg>
+    );
+}
+
+function P2PBrandIcon({ size = 24 }: { size?: number; }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path d="M13.5 8.5C15.6 5.8 18.8 5.2 21.2 5.7V3.2L25.8 6.8L21.2 10.4V8C19 7.8 16.2 8.2 13.5 8.5Z" fill="#9CCC65" />
+            <path d="M22.5 27.5C20.4 30.2 17.2 30.8 14.8 30.3V32.8L10.2 29.2L14.8 25.6V28C17 28.2 19.8 27.8 22.5 27.5Z" fill="#9CCC65" />
+            <circle cx="9.2" cy="14.5" r="3.9" fill="#38BDF8" />
+            <path d="M3.2 24.4C3.2 21.5 5.4 19.8 9.2 19.8C13 19.8 15.2 21.5 15.2 24.4C15.2 25.4 14.4 26.2 13.4 26.2H5C4 26.2 3.2 25.4 3.2 24.4Z" fill="#38BDF8" />
+            <circle cx="26.8" cy="14.5" r="3.9" fill="#FB923C" />
+            <path d="M20.8 24.4C20.8 21.5 23 19.8 26.8 19.8C30.6 19.8 32.8 21.5 32.8 24.4C32.8 25.4 32 26.2 31 26.2H22.6C21.6 26.2 20.8 25.4 20.8 24.4Z" fill="#FB923C" />
+        </svg>
+    );
+}
+
+function VikingFileBrandIcon({ size = 24 }: { size?: number; }) {
+    return (
+        <svg width={size} height={size} viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path d="M9.5 17.5C5.2 16.4 3.2 12.6 4.4 7.8C6 10.6 7.8 12.2 10.8 13L9.5 17.5Z" fill="#FDE68A" />
+            <path d="M26.5 17.5C30.8 16.4 32.8 12.6 31.6 7.8C30 10.6 28.2 12.2 25.2 13L26.5 17.5Z" fill="#FDE68A" />
+            <path d="M9 24.5V18.5C9 13.3 13 9.5 18 9.5C23 9.5 27 13.3 27 18.5V24.5H9Z" fill="#64748B" />
+            <rect x="16.4" y="9.5" width="3.2" height="15" fill="#F59E0B" />
+            <rect x="8.2" y="22.8" width="19.6" height="4.4" rx="2.2" fill="#F59E0B" />
+            <path d="M16.4 27.2H19.6V30.5C19.6 31.2 19 31.8 18.3 31.8H17.7C17 31.8 16.4 31.2 16.4 30.5V27.2Z" fill="#94A3B8" />
+        </svg>
+    );
+}
+
+function FastBoltIcon() {
+    return (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M14.2 2L4.8 13.6H11.4L9.8 22L19.2 10.4H12.6L14.2 2Z" fill="#FFA726" />
+        </svg>
+    );
+}
+
+function InfinityGreenIcon() {
+    return (
+        <svg width="19" height="12" viewBox="0 0 24 14" fill="none" aria-hidden="true">
+            <path
+                d="M7.1 2.2C4.6 2.2 2.5 4.3 2.5 7C2.5 9.7 4.6 11.8 7.1 11.8C9.8 11.8 11.3 8.8 12 7C12.7 5.2 14.2 2.2 16.9 2.2C19.4 2.2 21.5 4.3 21.5 7C21.5 9.7 19.4 11.8 16.9 11.8C14.2 11.8 12.7 8.8 12 7C11.3 5.2 9.8 2.2 7.1 2.2Z"
+                stroke="#22C55E"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+        </svg>
+    );
+}
+
+function ProviderBrandIcon({ provider, size = 24 }: { provider: ShareProviderId; size?: number; }) {
+    if (provider === "gofile") return <GoFileBrandIcon size={size} />;
+    if (provider === "pomf2") return <Pomf2BrandIcon size={size} />;
+    if (provider === "webrtc") return <P2PBrandIcon size={size} />;
+    return <VikingFileBrandIcon size={size} />;
+}
+
+function ProviderWordmark({ provider }: { provider: ShareProviderId; }) {
+    if (provider === "gofile") {
+        return (
+            <span className="vc-dp2p-brand-wordmark is-gofile">
+                <span className="vc-dp2p-wm-go">Go</span>
+                <span className="vc-dp2p-wm-file">File</span>
+            </span>
+        );
+    }
+    if (provider === "pomf2") {
+        return (
+            <span className="vc-dp2p-brand-wordmark is-pomf2">
+                <span className="vc-dp2p-wm-pomf">Pomf</span>
+                <span className="vc-dp2p-wm-two">2</span>
+            </span>
+        );
+    }
+    if (provider === "webrtc") {
+        return (
+            <span className="vc-dp2p-brand-wordmark is-p2p">
+                <span className="vc-dp2p-wm-p2p">P2P</span>
+            </span>
+        );
+    }
+    return (
+        <span className="vc-dp2p-brand-wordmark is-viking">
+            <span className="vc-dp2p-wm-viking">Viking</span>
+            <span className="vc-dp2p-wm-file">File</span>
+        </span>
+    );
+}
 const TTL_OPTIONS: Array<{ value: number | null; label: string; }> = [
     { value: null, label: "∞" },
     { value: 5, label: "5m" },
@@ -147,19 +261,6 @@ function TrashIcon() {
     );
 }
 
-interface ActiveSendBatch {
-    channelId: string;
-    provider: ShareProviderId;
-    entries: SelectedFileEntry[];
-}
-
-let sendInFlight = false;
-const activeSendBatchListeners = new Set<(batch: ActiveSendBatch | null) => void>();
-let currentActiveSendBatch: ActiveSendBatch | null = null;
-const statusListeners = new Set<(status: string | null) => void>();
-let currentSendStatus: string | null = null;
-const uploadProgressListeners = new Set<(p: UploadProgress | null) => void>();
-let currentUploadProgress: UploadProgress | null = null;
 let draggingFile = false;
 const dragListeners = new Set<() => void>();
 
@@ -207,51 +308,6 @@ function useDraftSecurity(): DraftSecurityState {
         return () => { securityListeners.delete(fn); };
     }, []);
     return securityState;
-}
-
-function setActiveSendBatch(batch: ActiveSendBatch | null) {
-    currentActiveSendBatch = batch;
-    for (const fn of activeSendBatchListeners) fn(batch);
-}
-
-function useActiveSendBatch(): ActiveSendBatch | null {
-    const [batch, setBatch] = useState(currentActiveSendBatch);
-    useEffect(() => {
-        setBatch(currentActiveSendBatch);
-        activeSendBatchListeners.add(setBatch);
-        return () => { activeSendBatchListeners.delete(setBatch); };
-    }, []);
-    return batch;
-}
-
-function setSendStatus(status: string | null) {
-    currentSendStatus = status;
-    for (const fn of statusListeners) fn(status);
-}
-
-function useSendStatus(): string | null {
-    const [status, setStatus] = useState(currentSendStatus);
-    useEffect(() => {
-        setStatus(currentSendStatus);
-        statusListeners.add(setStatus);
-        return () => { statusListeners.delete(setStatus); };
-    }, []);
-    return status;
-}
-
-function setUploadProgress(p: UploadProgress | null) {
-    currentUploadProgress = p;
-    for (const fn of uploadProgressListeners) fn(p);
-}
-
-function useUploadProgress(): UploadProgress | null {
-    const [prog, setProg] = useState(currentUploadProgress);
-    useEffect(() => {
-        setProg(currentUploadProgress);
-        uploadProgressListeners.add(setProg);
-        return () => { uploadProgressListeners.delete(setProg); };
-    }, []);
-    return prog;
 }
 
 function computeWebZipTotalBytes(entries: WebFolderEntryMeta[]): number {
@@ -417,71 +473,125 @@ async function pickAndQueueFolder(channelId: string) {
     controller.addPendingFiles(channelId, [picked]);
 }
 
-async function sharePendingWithSelectedMethod(channelId: string, batchOverride?: SelectedFileEntry[]): Promise<ShareRecord[] | null> {
-    const pending = batchOverride ?? controller.getPendingFiles(channelId);
-    if (!pending.length) return null;
+async function uploadSingleCloudEntryInChat(
+    channelId: string,
+    entry: SelectedFileEntry,
+    provider: ShareProviderId,
+    sec: ShareSecurityOptions,
+    draftPrefix: string
+) {
+    const desc = extractFileDescriptor(entry);
+    const placeholderLine = `Subiendo ${desc.filename} (${formatBytes(desc.size)})...`;
+    const placeholderContent = draftPrefix ? `${draftPrefix}\n${placeholderLine}` : placeholderLine;
 
-    const provider: ShareProviderId = settings.store.defaultMethod || "cloudflare";
-    const meta = PROVIDER_META[provider];
-
-    if (meta.maxBytes) {
-        const oversized = pending.map(extractFileDescriptor).some(f => f.size > meta.maxBytes!);
-        if (oversized) {
-            showToast({ text: `${meta.name} admite máximo 1 GB por archivo. Cambia de método en el selector.`, variant: "critical" });
-            return null;
-        }
+    let messageId = "";
+    try {
+        const res: any = await RestAPI.post({
+            url: `/channels/${channelId}/messages`,
+            body: { content: placeholderContent, flags: 0 }
+        });
+        messageId = String(res?.body?.id || res?.id || "");
+    } catch {
+        messageId = "";
     }
 
-    const sec: ShareSecurityOptions = {
-        pin: securityState.pin.trim() || undefined,
-        maxDownloads: securityState.maxDownloads ?? undefined,
-        ttlMinutes: securityState.ttlMinutes ?? undefined
-    };
+    let cancelled = false;
+    let currentTaskId = "";
 
-    setSendStatus(`Preparando (${meta.name})...`);
-    const isCloud = provider === "litterbox" || provider === "gofile" || provider === "vikingfile" || provider === "pomf2";
-    if (isCloud) {
-        const first = extractFileDescriptor(pending[0]);
-        setUploadProgress({
-            taskId: "init",
+    if (messageId) {
+        registerChatUpload({
+            messageId,
             channelId,
+            taskId: "",
             provider,
-            filename: first.filename,
+            filename: desc.filename,
+            size: desc.size,
             loaded: 0,
-            total: first.size,
-            speedBps: 0,
-            stage: "preparing"
+            total: desc.size,
+            stage: "preparing",
+            onCancel: () => {
+                cancelled = true;
+                const snap = getChatUpload(messageId);
+                const tid = snap?.taskId || currentTaskId;
+                removeChatUpload(messageId);
+                if (tid) void controller.cancelUpload(tid);
+                void deleteDiscordChatMessage(channelId, messageId);
+            }
         });
     }
+
     try {
         const records = await controller.shareFiles(
-            pending,
+            [entry],
             provider,
             p => {
-                if (isCloud) {
-                    setUploadProgress({ ...p, channelId });
-                }
-                if (p.stage === "preparing") {
-                    setSendStatus(`Iniciando ${meta.name}...`);
-                } else if (p.stage === "finalizing") {
-                    setSendStatus(isCloud ? `Procesando en ${meta.name}...` : "Verificando enlace...");
-                } else {
-                    const pct = p.total > 0 ? Math.min(100, Math.round((p.loaded / p.total) * 100)) : 0;
-                    setSendStatus(`${meta.name}: ${pct}%`);
+                if (cancelled) return;
+                if (p.taskId && p.taskId !== "init") currentTaskId = p.taskId;
+                if (messageId) {
+                    const st = p.stage === "finalizing" ? "finalizing" : p.stage === "preparing" ? "preparing" : "uploading";
+                    updateChatUpload(messageId, {
+                        taskId: currentTaskId,
+                        loaded: p.loaded,
+                        total: p.total || desc.size,
+                        speedBps: p.speedBps,
+                        stage: st
+                    });
                 }
             },
             sec
         );
-        updateDraftSecurity({ pin: "", maxDownloads: null, ttlMinutes: null });
-        return records;
+
+        if (cancelled) return;
+
+        if (!records || records.length === 0) {
+            if (messageId) {
+                removeChatUpload(messageId);
+                void deleteDiscordChatMessage(channelId, messageId);
+            }
+            return;
+        }
+
+        if (messageId) {
+            updateChatUpload(messageId, {
+                loaded: desc.size,
+                total: desc.size,
+                stage: "finalizing"
+            });
+        }
+
+        await controller.refresh().catch(() => {});
+        const linksText = records.map(formatShareMessage).join("\n");
+        const finalContent = draftPrefix ? `${draftPrefix}\n${linksText}` : linksText;
+
+        if (messageId) {
+            try {
+                await RestAPI.patch({
+                    url: `/channels/${channelId}/messages/${messageId}`,
+                    body: { content: finalContent }
+                });
+                trackPostedShareMessage(channelId, messageId, records);
+                // Keep 100% state briefly until Discord dispatches MESSAGE_UPDATE so it never falls back to remoteUploading
+                window.setTimeout(() => removeChatUpload(messageId), 1500);
+                return;
+            } catch {
+                removeChatUpload(messageId);
+                void deleteDiscordChatMessage(channelId, messageId);
+            }
+        }
+        try {
+            await postShareLinksToChannel(channelId, finalContent, records);
+        } catch {
+            await copyWithToast(linksText, "Enlace copiado al portapapeles (no se pudo enviar al canal)");
+        }
     } catch (err: any) {
+        if (messageId) {
+            removeChatUpload(messageId);
+            void deleteDiscordChatMessage(channelId, messageId);
+        }
+        if (cancelled) return;
         const raw = String(err?.message || err || "No se pudo completar el envío");
         const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim();
         showToast({ text: cleaned || "No se pudo completar el envío", variant: "critical" });
-        return null;
-    } finally {
-        setSendStatus(null);
-        setUploadProgress(null);
     }
 }
 
@@ -491,6 +601,7 @@ interface TrackedShareMessage {
     channelId: string;
     messageId: string;
     shareIds: string[];
+    tokens?: string[];
     providers: ShareProviderId[];
     urls: string[];
     expiresAt: number | null;
@@ -500,6 +611,7 @@ interface TrackedShareMessage {
 let expiredCleanupTimer: number | null = null;
 let expiredCleanupInitTimer: number | null = null;
 let expiredCleanupUnsub: (() => void) | null = null;
+let revokedShareUnsub: (() => void) | null = null;
 let expiredCleanupInFlight = false;
 
 function loadTrackedMessages(): TrackedShareMessage[] {
@@ -528,6 +640,7 @@ function trackPostedShareMessage(channelId: string, messageId: string, records: 
         channelId,
         messageId,
         shareIds: records.map(r => r.id),
+        tokens: records.map(r => r.token).filter(Boolean),
         providers: records.map(r => r.provider),
         urls: records.map(r => r.url),
         expiresAt: expiresList.length ? Math.max(...expiresList) : null,
@@ -539,13 +652,81 @@ function trackPostedShareMessage(channelId: string, messageId: string, records: 
 }
 
 async function deleteDiscordChatMessage(channelId: string, messageId: string): Promise<void> {
+    if (!channelId || !messageId) return;
     try {
-        const endpoint = Constants?.Endpoints?.MESSAGE
-            ? Constants.Endpoints.MESSAGE(channelId, messageId)
-            : `/channels/${channelId}/messages/${messageId}`;
-        await RestAPI.del({ url: endpoint });
+        await RestAPI.del({ url: `/channels/${channelId}/messages/${messageId}` });
     } catch {
         // Message already deleted or lacking permission
+    }
+}
+
+async function deleteMessagesForRevokedShare(share: ShareRecord): Promise<void> {
+    if (share.provider !== "cloudflare" && share.provider !== "webrtc") return;
+
+    const tracked = loadTrackedMessages();
+    const keep: TrackedShareMessage[] = [];
+    const toDelete: Array<{ channelId: string; messageId: string; }> = [];
+    const seenKeys = new Set<string>();
+    const candidateChannels = new Set<string>();
+
+    const currentCh = getCurrentChannel()?.id;
+    if (currentCh) candidateChannels.add(currentCh);
+
+    const shareUrlClean = (share.url || "").trim();
+    const shareToken = (share.token || "").trim();
+
+    for (const msg of tracked) {
+        if (msg.channelId) candidateChannels.add(msg.channelId);
+        const matchesId = msg.shareIds.includes(share.id);
+        const matchesToken = Boolean(shareToken && msg.tokens?.includes(shareToken));
+        const matchesUrl = Boolean(shareUrlClean && msg.urls.some(u => u === shareUrlClean || (shareToken && u.includes(shareToken))));
+        if (matchesId || matchesToken || matchesUrl) {
+            const key = `${msg.channelId}:${msg.messageId}`;
+            if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                toDelete.push({ channelId: msg.channelId, messageId: msg.messageId });
+            }
+        } else {
+            keep.push(msg);
+        }
+    }
+
+    if (keep.length !== tracked.length) {
+        saveTrackedMessages(keep);
+    }
+
+    // Fallback: scan loaded MessageStore messages authored by us in case the message wasn't tracked
+    const myId = UserStore?.getCurrentUser?.()?.id;
+    if (myId && (shareToken || shareUrlClean)) {
+        for (const chId of candidateChannels) {
+            try {
+                const msgCollection: any = MessageStore?.getMessages?.(chId);
+                const rawList: any[] = typeof msgCollection?.toArray === "function"
+                    ? msgCollection.toArray()
+                    : Array.isArray(msgCollection?._array)
+                        ? msgCollection._array
+                        : [];
+                for (const m of rawList) {
+                    if (!m?.id || m.author?.id !== myId) continue;
+                    const text = String(m.content || "");
+                    if (!text) continue;
+                    const hit = (shareUrlClean && text.includes(shareUrlClean))
+                        || (shareToken && text.includes(shareToken));
+                    if (!hit) continue;
+                    const key = `${chId}:${m.id}`;
+                    if (!seenKeys.has(key)) {
+                        seenKeys.add(key);
+                        toDelete.push({ channelId: chId, messageId: String(m.id) });
+                    }
+                }
+            } catch {
+                // ignore store scan errors
+            }
+        }
+    }
+
+    for (const target of toDelete) {
+        await deleteDiscordChatMessage(target.channelId, target.messageId);
     }
 }
 
@@ -607,65 +788,111 @@ async function cleanupExpiredOrRevokedMessages(forceStopEphemeral = false): Prom
 }
 
 async function postShareLinksToChannel(channelId: string, content: string, records: ShareRecord[]) {
-    const endpoint = Constants?.Endpoints?.MESSAGES
-        ? Constants.Endpoints.MESSAGES(channelId)
-        : `/channels/${channelId}/messages`;
     try {
-        const res = await RestAPI.post({
-            url: endpoint,
-            body: { content }
+        const res: any = await RestAPI.post({
+            url: `/channels/${channelId}/messages`,
+            body: { content, flags: 0 }
         });
-        const msgId = res?.body?.id;
+        const msgId = res?.body?.id || res?.id;
         if (typeof msgId === "string" && msgId) {
             trackPostedShareMessage(channelId, msgId, records);
         }
         return;
     } catch {
         await sendMessage(channelId, { content });
+        // Capture message id from MessageStore after fallback send so red-X revocation can delete it
+        const tokens = records.map(r => r.token).filter(Boolean);
+        window.setTimeout(() => {
+            try {
+                const myId = UserStore?.getCurrentUser?.()?.id;
+                const msgCollection: any = MessageStore?.getMessages?.(channelId);
+                const rawList: any[] = typeof msgCollection?.toArray === "function"
+                    ? msgCollection.toArray()
+                    : Array.isArray(msgCollection?._array)
+                        ? msgCollection._array
+                        : [];
+                for (let i = rawList.length - 1; i >= 0; i--) {
+                    const m = rawList[i];
+                    if (!m?.id || (myId && m.author?.id !== myId)) continue;
+                    const txt = String(m.content || "");
+                    if (tokens.some(t => txt.includes(t)) || records.some(r => r.url && txt.includes(r.url))) {
+                        trackPostedShareMessage(channelId, String(m.id), records);
+                        break;
+                    }
+                }
+            } catch {
+                // ignore
+            }
+        }, 1200);
     }
 }
 
 async function sendPendingDirect(channelId: string, includeDraftText: boolean, explicitText?: string) {
-    if (sendInFlight) return;
     const pending = controller.getPendingFiles(channelId);
     if (!pending.length) return;
 
     const batchEntries = [...pending];
-    const provider: ShareProviderId = settings.store.defaultMethod || "cloudflare";
+    let provider: ShareProviderId = settings.store.defaultMethod || "gofile";
+    if (provider === "cloudflare" || provider === "litterbox") {
+        provider = "gofile";
+        settings.store.defaultMethod = "gofile";
+    }
+    const meta = PROVIDER_META[provider];
+
+    if (meta.maxBytes) {
+        const oversized = batchEntries.map(extractFileDescriptor).some(f => f.size > meta.maxBytes!);
+        if (oversized) {
+            showToast({ text: `${meta.name} admite máximo 1 GB por archivo. Cambia de método en el selector.`, variant: "critical" });
+            return;
+        }
+    }
+
+    const sec: ShareSecurityOptions = {
+        pin: securityState.pin.trim() || undefined,
+        maxDownloads: securityState.maxDownloads ?? undefined,
+        ttlMinutes: securityState.ttlMinutes ?? undefined
+    };
 
     const capturedDraft = explicitText !== undefined
         ? explicitText.trim()
         : (includeDraftText ? (DraftStore.getDraft(channelId, DraftType.ChannelMessage)?.trim() ?? "") : "");
 
+    // Immediately clear the tray and draft so user can drop/send new files right away
     controller.removePendingEntries(channelId, batchEntries);
-    setActiveSendBatch({ channelId, provider, entries: batchEntries });
+    updateDraftSecurity({ pin: "", maxDownloads: null, ttlMinutes: null });
+    if (capturedDraft && explicitText === undefined) {
+        ComponentDispatch?.dispatchToLastSubscribed?.("CLEAR_TEXT");
+    }
 
-    sendInFlight = true;
+    const isCloud = provider === "gofile" || provider === "vikingfile" || provider === "pomf2";
+    if (isCloud) {
+        for (let i = 0; i < batchEntries.length; i++) {
+            const draftPrefix = i === 0 ? capturedDraft : "";
+            void uploadSingleCloudEntryInChat(channelId, batchEntries[i], provider, sec, draftPrefix);
+        }
+        return;
+    }
+
+    // Hybrid P2P (Iroh + WebRTC): instant link creation
     try {
-        const records = await sharePendingWithSelectedMethod(channelId, batchEntries);
+        const records = await controller.shareFiles(batchEntries, provider, undefined, sec);
         if (!records || records.length === 0) {
             controller.prependPendingFiles(channelId, batchEntries);
             return;
         }
-
         await controller.refresh().catch(() => {});
-
         const linksText = records.map(formatShareMessage).join("\n");
         const content = capturedDraft ? `${capturedDraft}\n${linksText}` : linksText;
-
         try {
             await postShareLinksToChannel(channelId, content, records);
         } catch {
             await copyWithToast(linksText, "Enlace copiado al portapapeles (no se pudo enviar al canal)");
         }
-        controller.removePendingEntries(channelId, batchEntries);
-
-        if (capturedDraft && explicitText === undefined) {
-            ComponentDispatch?.dispatchToLastSubscribed?.("CLEAR_TEXT");
-        }
-    } finally {
-        setActiveSendBatch(null);
-        sendInFlight = false;
+    } catch (err: any) {
+        controller.prependPendingFiles(channelId, batchEntries);
+        const raw = String(err?.message || err || "No se pudo completar el envío");
+        const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, "").trim();
+        showToast({ text: cleaned || "No se pudo completar el envío", variant: "critical" });
     }
 }
 
@@ -997,48 +1224,26 @@ function fmtTtlChipLabel(ttl: number | null): string {
     return `${Math.round(ttl / 60)}h`;
 }
 
-function QueueBadgeIcon() {
-    return (
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M12.89 1.45l8 4A2 2 0 0 1 22 7.24v9.53a2 2 0 0 1-1.11 1.79l-8 4a2 2 0 0 1-1.79 0l-8-4a2 2 0 0 1-1.1-1.8V7.24a2 2 0 0 1 1.11-1.79l8-4a2 2 0 0 1 1.78 0Z" />
-            <polyline points="2.32 6.16 12 11 21.68 6.16" />
-            <line x1="12" y1="22.76" x2="12" y2="11" />
-        </svg>
-    );
-}
-
-function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled, queuedEntries, onRemoveQueued, isSendingHere }: {
+function FloatingMethodSelector({ textAreaEl, pending }: {
     textAreaEl: HTMLElement | null;
     pending: SelectedFileEntry[];
-    cloudflaredInstalled: boolean;
-    queuedEntries?: SelectedFileEntry[];
-    onRemoveQueued?: (index: number) => void;
-    isSendingHere?: boolean;
 }) {
-    const queuedList = queuedEntries ?? [];
-    const hasQueued = queuedList.length > 0;
-    const [selectedMethod, setSelectedMethod] = useState<ShareProviderId>(settings.store.defaultMethod || "cloudflare");
+    const initialMethod: ShareProviderId = (settings.store.defaultMethod === "cloudflare" || settings.store.defaultMethod === "litterbox" || !settings.store.defaultMethod)
+        ? "gofile"
+        : settings.store.defaultMethod;
+    const [selectedMethod, setSelectedMethod] = useState<ShareProviderId>(initialMethod);
     const [menuOpen, setMenuOpen] = useState(false);
-    const [queueMenuOpen, setQueueMenuOpen] = useState(false);
     const [pinOpen, setPinOpen] = useState(false);
     const [maxDlOpen, setMaxDlOpen] = useState(false);
     const [maxDlDraft, setMaxDlDraft] = useState("");
     const [ttlMenuOpen, setTtlMenuOpen] = useState(false);
-    const [installingCf, setInstallingCf] = useState(false);
     const [coords, setCoords] = useState<{ right: number; bottom: number; } | null>(null);
     const wrapRef = useRef<HTMLDivElement | null>(null);
-    const globalSendStatus = useSendStatus();
-    const sendStatus = isSendingHere ? globalSendStatus : null;
     const sec = useDraftSecurity();
 
     useEffect(() => {
-        if (!hasQueued) {
-            setQueueMenuOpen(false);
-        }
-    }, [hasQueued]);
-
-    useEffect(() => {
-        setSelectedMethod(settings.store.defaultMethod || "cloudflare");
+        const m = settings.store.defaultMethod;
+        setSelectedMethod(!m || m === "cloudflare" || m === "litterbox" ? "gofile" : m);
     }, [pending.length]);
 
     useEffect(() => {
@@ -1070,19 +1275,17 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled, que
     }, [textAreaEl, pending.length]);
 
     useEffect(() => {
-        if (!menuOpen && !ttlMenuOpen && !queueMenuOpen) return;
+        if (!menuOpen && !ttlMenuOpen) return;
         const onDocMouseDown = (e: MouseEvent) => {
             if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
                 setMenuOpen(false);
                 setTtlMenuOpen(false);
-                setQueueMenuOpen(false);
             }
         };
         const onDocKeyDown = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
                 setMenuOpen(false);
                 setTtlMenuOpen(false);
-                setQueueMenuOpen(false);
             }
         };
         document.addEventListener("mousedown", onDocMouseDown, { capture: true });
@@ -1091,26 +1294,13 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled, que
             document.removeEventListener("mousedown", onDocMouseDown, { capture: true });
             document.removeEventListener("keydown", onDocKeyDown, { capture: true });
         };
-    }, [menuOpen, ttlMenuOpen, queueMenuOpen]);
+    }, [menuOpen, ttlMenuOpen]);
 
     if (!coords) return null;
 
     const descriptors = pending.map(extractFileDescriptor);
     const activeMeta = PROVIDER_META[selectedMethod];
-    const supportsLocalSecurity = selectedMethod === "cloudflare" || selectedMethod === "webrtc";
-
-    async function handleInstallCf(e: React.MouseEvent) {
-        e.stopPropagation();
-        setInstallingCf(true);
-        try {
-            await controller.installCloudflared();
-            showToast({ text: "cloudflared instalado correctamente", variant: "success" });
-        } catch (err: any) {
-            showToast({ text: err?.message || "No se pudo instalar cloudflared", variant: "critical" });
-        } finally {
-            setInstallingCf(false);
-        }
-    }
+    const supportsLocalSecurity = selectedMethod === "webrtc";
 
     function handleMaxDlChange(raw: string) {
         const digits = raw.replace(/\D+/g, "");
@@ -1145,89 +1335,38 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled, que
                                 }}
                             >
                                 <div className="vc-dp2p-method-item-head">
-                                    <span>{m.label}</span>
-                                    {isActive && (
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                            <polyline points="20 6 9 17 4 12" />
-                                        </svg>
-                                    )}
+                                    <span className="vc-dp2p-method-brand-wrap">
+                                        <ProviderBrandIcon provider={p} size={22} />
+                                        <ProviderWordmark provider={p} />
+                                    </span>
+                                    <span className="vc-dp2p-method-right-badge">
+                                        {p === "pomf2" ? (
+                                            <span className="vc-dp2p-limit-badge">1GB</span>
+                                        ) : (
+                                            <span className="vc-dp2p-inf-badge" title="Sin límite de tamaño">
+                                                <InfinityGreenIcon />
+                                            </span>
+                                        )}
+                                        {p === "webrtc" && (
+                                            <span className="vc-dp2p-fast-badge">
+                                                <FastBoltIcon />
+                                                <span>Más rápido</span>
+                                            </span>
+                                        )}
+                                    </span>
                                 </div>
                                 <div className="vc-dp2p-method-item-limit">{m.limitText}</div>
                                 {isOverLimit && (
                                     <div className="vc-dp2p-method-item-warn">Algún archivo supera el límite de 1 GB</div>
                                 )}
-                                {p === "cloudflare" && !cloudflaredInstalled && (
-                                    <div className="vc-dp2p-method-item-warn">
-                                        {installingCf ? "Instalando cloudflared..." : "Falta instalar cloudflared (clic en Instalar abajo)"}
-                                    </div>
-                                )}
                             </button>
                         );
                     })}
-
-                    {!cloudflaredInstalled && (
-                        <button
-                            type="button"
-                            className="vc-dp2p-method-item"
-                            disabled={installingCf}
-                            onClick={e => void handleInstallCf(e)}
-                        >
-                            <div className="vc-dp2p-method-item-head">
-                                <span>{installingCf ? "Descargando cloudflared..." : "Instalar cloudflared ahora"}</span>
-                            </div>
-                        </button>
-                    )}
                 </div>
             )}
 
             <div className="vc-dp2p-float-row">
-                {hasQueued && (
-                    <div className="vc-dp2p-queue-badge-wrap">
-                        <button
-                            type="button"
-                            className={`vc-dp2p-queue-badge-btn${queueMenuOpen ? " active" : ""}`}
-                            title={`${queuedList.length} ${queuedList.length === 1 ? "archivo en cola" : "archivos en cola"} (bajarán al terminar el envío actual)`}
-                            aria-label={`${queuedList.length} en cola`}
-                            onClick={() => {
-                                setMenuOpen(false);
-                                setTtlMenuOpen(false);
-                                setQueueMenuOpen(v => !v);
-                            }}
-                        >
-                            <QueueBadgeIcon />
-                            <span className="vc-dp2p-queue-badge-count">{queuedList.length > 99 ? "99+" : queuedList.length}</span>
-                        </button>
-                        {queueMenuOpen && (
-                            <div className="vc-dp2p-queue-menu" role="list" aria-label="Archivos en cola">
-                                <div className="vc-dp2p-queue-menu-head">
-                                    En cola ({queuedList.length})
-                                </div>
-                                {queuedList.map((entry, idx) => {
-                                    const d = extractFileDescriptor(entry);
-                                    return (
-                                        <div key={`${d.filename}-${d.size}-${idx}`} className="vc-dp2p-queue-menu-item" role="listitem">
-                                            <span className="vc-dp2p-queue-menu-name" title={d.filename}>{d.filename}</span>
-                                            <span className="vc-dp2p-queue-menu-size">{formatBytes(d.size)}</span>
-                                            {onRemoveQueued && (
-                                                <button
-                                                    type="button"
-                                                    className="vc-dp2p-queue-menu-del"
-                                                    title="Quitar de la cola"
-                                                    aria-label={`Quitar ${d.filename}`}
-                                                    onClick={() => onRemoveQueued(idx)}
-                                                >
-                                                    ×
-                                                </button>
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {supportsLocalSecurity && !sendStatus ? (
+                {supportsLocalSecurity ? (
                     <div className="vc-dp2p-sec-bar">
                         <div className={`vc-dp2p-sec-chip ${sec.pin.trim() || pinOpen ? "vc-dp2p-sec-chip-active" : ""}`}>
                             <button
@@ -1344,64 +1483,20 @@ function FloatingMethodSelector({ textAreaEl, pending, cloudflaredInstalled, que
 
                 <button
                     type="button"
-                    className={`vc-dp2p-method-pill ${sendStatus ? "vc-dp2p-method-pill-loading" : ""}`}
-                    disabled={Boolean(sendStatus)}
+                    className="vc-dp2p-method-pill"
                     title={`${activeMeta.name} — ${activeMeta.limitText}`}
                     onClick={() => {
                         setTtlMenuOpen(false);
                         setMenuOpen(prev => !prev);
                     }}
                 >
-                    {sendStatus ? <span className="vc-dp2p-method-spinner" aria-hidden="true" /> : null}
-                    <span>{sendStatus || activeMeta.label}</span>
-                    {!sendStatus ? <span className="vc-dp2p-method-caret">{menuOpen ? "▲" : "▼"}</span> : null}
+                    <ProviderBrandIcon provider={selectedMethod} size={16} />
+                    <span>{activeMeta.label}</span>
+                    <span className="vc-dp2p-method-caret">{menuOpen ? "▲" : "▼"}</span>
                 </button>
             </div>
         </div>,
         document.body
-    );
-}
-
-function CloudUploadProgressBar({ progress }: { progress: UploadProgress; }) {
-    const providerName = PROVIDER_META[progress.provider]?.name ?? progress.provider;
-    const pct = progress.total > 0 ? Math.min(100, Math.round((progress.loaded / progress.total) * 100)) : 0;
-    const isFinalizing = progress.stage === "finalizing";
-    const isPreparing = progress.stage === "preparing";
-    const stageText = isPreparing
-        ? `Preparando subida a ${providerName}...`
-        : isFinalizing
-            ? `Procesando en ${providerName}...`
-            : `${pct}% • ${formatBytes(progress.loaded)} / ${formatBytes(progress.total)}${progress.speedBps && progress.speedBps > 0 ? ` • ${formatBytes(progress.speedBps)}/s` : ""}`;
-
-    return (
-        <div className="vc-dp2p-cloud-upload">
-            <div className="vc-dp2p-cloud-upload-head">
-                <div className="vc-dp2p-cloud-upload-info">
-                    <span className="vc-dp2p-cloud-upload-badge">{providerName}</span>
-                    <span className="vc-dp2p-cloud-upload-name" title={progress.filename}>{progress.filename}</span>
-                </div>
-                <div className="vc-dp2p-cloud-upload-right">
-                    <span className="vc-dp2p-cloud-upload-meta">{stageText}</span>
-                    {progress.taskId && progress.taskId !== "init" && (
-                        <button
-                            type="button"
-                            className="vc-dp2p-cloud-cancel"
-                            title="Cancelar subida"
-                            aria-label="Cancelar subida"
-                            onClick={() => void controller.cancelUpload(progress.taskId)}
-                        >
-                            ×
-                        </button>
-                    )}
-                </div>
-            </div>
-            <div className="vc-dp2p-cloud-bar-track">
-                <div
-                    className={`vc-dp2p-cloud-bar-fill${isFinalizing || isPreparing ? " indeterminate" : ""}`}
-                    style={isFinalizing || isPreparing ? undefined : { width: `${pct}%` }}
-                />
-            </div>
-        </div>
     );
 }
 
@@ -1435,14 +1530,8 @@ function PendingFilesTray({ channelId, anchorRef }: {
     anchorRef?: React.RefObject<HTMLSpanElement | null>;
 }) {
     const state = usePluginState();
-    const uploadProgress = useUploadProgress();
-    const activeBatch = useActiveSendBatch();
     const pending = state.pendingByChannel[channelId] ?? [];
-    const isSendingHere = Boolean(activeBatch && activeBatch.channelId === channelId);
-    const uploadProgressHere = uploadProgress && uploadProgress.channelId === channelId ? uploadProgress : null;
-    const displayedEntries = isSendingHere ? activeBatch!.entries : pending;
-    const queuedEntries = isSendingHere ? pending : [];
-    const hasAnything = displayedEntries.length > 0 || queuedEntries.length > 0 || Boolean(uploadProgressHere);
+    const hasAnything = pending.length > 0;
     const [mountNode, setMountNode] = useState<{ el: HTMLElement; textArea: HTMLElement | null; floating: boolean; } | null>(null);
     const hostRef = useRef<HTMLDivElement | null>(null);
 
@@ -1485,33 +1574,24 @@ function PendingFilesTray({ channelId, anchorRef }: {
 
     return (
         <>
-            {(displayedEntries.length > 0 || queuedEntries.length > 0) && (
-                <FloatingMethodSelector
-                    textAreaEl={mountNode.textArea}
-                    pending={displayedEntries}
-                    cloudflaredInstalled={state.tunnel.cloudflaredInstalled}
-                    queuedEntries={queuedEntries}
-                    onRemoveQueued={idx => controller.removePendingFile(channelId, idx)}
-                    isSendingHere={isSendingHere}
-                />
-            )}
+            <FloatingMethodSelector
+                textAreaEl={mountNode.textArea}
+                pending={pending}
+            />
             {ReactDOM.createPortal(
                 <div className={mountNode.floating ? "vc-dp2p-tray-wrap vc-dp2p-tray-floating" : "vc-dp2p-tray-wrap"}>
-                    {uploadProgressHere && <CloudUploadProgressBar progress={uploadProgressHere} />}
-                    {displayedEntries.length > 0 && (
-                        <div className="vc-dp2p-tray">
-                            {displayedEntries.map((entry, idx) => {
-                                const desc = extractFileDescriptor(entry);
-                                return (
-                                    <StagedAttachmentCard
-                                        key={`${desc.filename}-${desc.size}-${idx}`}
-                                        entry={entry}
-                                        onRemove={isSendingHere ? undefined : () => controller.removePendingFile(channelId, idx)}
-                                    />
-                                );
-                            })}
-                        </div>
-                    )}
+                    <div className="vc-dp2p-tray">
+                        {pending.map((entry, idx) => {
+                            const desc = extractFileDescriptor(entry);
+                            return (
+                                <StagedAttachmentCard
+                                    key={`${desc.filename}-${desc.size}-${idx}`}
+                                    entry={entry}
+                                    onRemove={() => controller.removePendingFile(channelId, idx)}
+                                />
+                            );
+                        })}
+                    </div>
                 </div>,
                 mountNode.el
             )}
@@ -1641,71 +1721,6 @@ function FileDropIndicator({ anchorRef }: { anchorRef?: React.RefObject<HTMLSpan
     );
 }
 
-function BackgroundSendRingWidget({ currentChannelId }: { currentChannelId: string; }) {
-    const activeBatch = useActiveSendBatch();
-    const uploadProgress = useUploadProgress();
-    const sendStatus = useSendStatus();
-
-    const sendingChannelId = activeBatch?.channelId || uploadProgress?.channelId || "";
-    if (!sendingChannelId || sendingChannelId === currentChannelId) return null;
-
-    const provider = uploadProgress?.provider || activeBatch?.provider || "cloudflare";
-    const providerName = PROVIDER_META[provider]?.name ?? provider;
-    const isCloud = provider === "gofile" || provider === "pomf2" || provider === "vikingfile" || provider === "litterbox";
-    const hasPct = Boolean(uploadProgress && uploadProgress.stage === "uploading" && uploadProgress.total > 0);
-    const pct = hasPct ? Math.min(100, Math.max(0, Math.round((uploadProgress!.loaded / uploadProgress!.total) * 100))) : 0;
-    const firstFilename = uploadProgress?.filename
-        || (activeBatch?.entries[0] ? extractFileDescriptor(activeBatch.entries[0]).filename : "archivo");
-    const countSuffix = activeBatch && activeBatch.entries.length > 1 ? ` (+${activeBatch.entries.length - 1})` : "";
-    const statusLabel = sendStatus || (hasPct ? `${providerName}: ${pct}%` : `Enviando por ${providerName}...`);
-    const tooltip = `${statusLabel}\n${firstFilename}${countSuffix}\nClic para volver al chat`;
-
-    const radius = 15;
-    const circumference = 2 * Math.PI * radius;
-    const dashOffset = hasPct ? circumference * (1 - pct / 100) : circumference * 0.72;
-    const ringColorClass = isCloud ? "is-cloud" : "is-local";
-
-    function handleJumpToChannel() {
-        try {
-            const ch = ChannelStore?.getChannel?.(sendingChannelId);
-            const guildSeg = ch?.guild_id || "@me";
-            NavigationRouter?.transitionTo?.(`/channels/${guildSeg}/${sendingChannelId}`);
-        } catch {
-            // ignore navigation errors
-        }
-    }
-
-    return ReactDOM.createPortal(
-        <button
-            type="button"
-            className={`vc-dp2p-bg-ring ${ringColorClass}`}
-            title={tooltip}
-            aria-label={tooltip}
-            onClick={handleJumpToChannel}
-        >
-            <svg className={`vc-dp2p-bg-ring-svg${hasPct ? "" : " indeterminate"}`} width="38" height="38" viewBox="0 0 38 38" aria-hidden="true">
-                <circle className="vc-dp2p-bg-ring-track" cx="19" cy="19" r={radius} />
-                <circle
-                    className="vc-dp2p-bg-ring-fill"
-                    cx="19"
-                    cy="19"
-                    r={radius}
-                    strokeDasharray={circumference}
-                    strokeDashoffset={dashOffset}
-                />
-            </svg>
-            <span className="vc-dp2p-bg-ring-label">
-                {hasPct ? `${pct}%` : (
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M12 19V5m0 0-6 6m6-6 6 6" />
-                    </svg>
-                )}
-            </span>
-        </button>,
-        document.body
-    );
-}
-
 function GlobalOverlaysRoot() {
     const [channelId, setChannelId] = useState<string>(() => getCurrentChannel()?.id || "");
 
@@ -1734,7 +1749,6 @@ function GlobalOverlaysRoot() {
     return (
         <>
             <FileDropIndicator />
-            <BackgroundSendRingWidget currentChannelId={channelId} />
             {channelId ? <PendingFilesTray channelId={channelId} /> : null}
         </>
     );
@@ -1870,6 +1884,9 @@ export default definePlugin({
         document.addEventListener("change", onFileInputChangeCapture, { capture: true });
         document.addEventListener("keydown", onKeyDownCapture, { capture: true });
 
+        revokedShareUnsub = controller.onShareRevoked(share => {
+            void deleteMessagesForRevokedShare(share);
+        });
         expiredCleanupUnsub = controller.subscribe(() => {
             void cleanupExpiredOrRevokedMessages(false);
         });
@@ -1888,6 +1905,10 @@ export default definePlugin({
         if (expiredCleanupTimer !== null) {
             clearInterval(expiredCleanupTimer);
             expiredCleanupTimer = null;
+        }
+        if (revokedShareUnsub) {
+            revokedShareUnsub();
+            revokedShareUnsub = null;
         }
         if (expiredCleanupUnsub) {
             expiredCleanupUnsub();
@@ -1918,10 +1939,6 @@ export default definePlugin({
     async onBeforeMessageSend(channelId, messageObj) {
         const pending = controller.getPendingFiles(channelId);
         if (!pending.length) return;
-
-        if (sendInFlight) {
-            return { cancel: true };
-        }
 
         const draftText = messageObj.content?.trim() ?? "";
         ComponentDispatch?.dispatchToLastSubscribed?.("CLEAR_TEXT");

@@ -107,6 +107,7 @@ export const DraftStore = __lazy(() => window.Vencord.Webpack.Common.DraftStore)
 export const FluxDispatcher = __lazy(() => window.Vencord.Webpack.Common.FluxDispatcher);
 export const GuildStore = __lazy(() => window.Vencord.Webpack.Common.GuildStore);
 export const Menu = __lazy(() => window.Vencord.Webpack.Common.Menu);
+export const MessageStore = __lazy(() => window.Vencord.Webpack.Common.MessageStore);
 export const Modal = __lazy(() => window.Vencord.Webpack.Common.Modal);
 export const NavigationRouter = __lazy(() => window.Vencord.Webpack.Common.NavigationRouter);
 export const PermissionsBits = __lazy(() => window.Vencord.Webpack.Common.PermissionsBits);

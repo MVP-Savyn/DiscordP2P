@@ -1,0 +1,26 @@
+[package]
+name = "discordp2p-iroh"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight headless Iroh QUIC P2P helper for DiscordP2P hybrid transport"
+
+[[bin]]
+name = "DiscordP2P-Iroh"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = "0.3"
+dashmap = "6"
+iroh = "1.7"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

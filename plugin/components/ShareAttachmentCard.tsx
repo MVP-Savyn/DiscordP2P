@@ -3,15 +3,278 @@ import { copyWithToast } from "@utils/discord";
 import { Message } from "@vencord/discord-types";
 import { showToast, useEffect, useMemo, useRef, useState } from "@webpack/common";
 
-import { controller } from "../controller";
-import { FIXED_WEB_URL } from "../settings";
+import { type ChatUploadItem, useChatUpload } from "../chatUploads";
+import { controller, formatBytes, Native } from "../controller";
+import { FIXED_WEB_URL, PROVIDER_META } from "../settings";
 import type { ParsedShareCard, ShareProviderId, StreamQualityId, SubtitleOrigin } from "../types";
+import { downloadWebRtcInDiscord, parseWebRtcShareUrl, startWebRtcInlineProxy, type WebRtcInlineSession } from "../webrtc";
+
+function buildIrohLoopbackUrl(irohNodeId: string | undefined, token: string, targetPath: string): string | null {
+    if (!irohNodeId) return null;
+    const iroh = controller.getState().iroh;
+    if (!iroh?.running || !iroh.bridgePort) return null;
+    const qs = new URLSearchParams({
+        node: irohNodeId,
+        token,
+        path: targetPath
+    });
+    return `http://127.0.0.1:${iroh.bridgePort}/iroh-stream?${qs.toString()}`;
+}
+
+let waterClipSeq = 0;
+
+function NativeDiscordFileIcon({ uploadingPct, stage, remoteWaiting }: {
+    uploadingPct?: number;
+    stage?: "preparing" | "uploading" | "finalizing";
+    remoteWaiting?: boolean;
+}) {
+    const clipId = useMemo(() => `vc-dp2p-doc-clip-${++waterClipSeq}`, []);
+    const isUploading = uploadingPct !== undefined || Boolean(remoteWaiting);
+
+    if (!isUploading) {
+        return (
+            <div className="vc-dp2p-native-file-icon" aria-hidden="true">
+                <svg width="36" height="44" viewBox="0 0 36 44" fill="none">
+                    <path
+                        d="M4.5 0C2.01472 0 0 2.01472 0 4.5V39.5C0 41.9853 2.01472 44 4.5 44H31.5C33.9853 44 36 41.9853 36 39.5V12L24 0H4.5Z"
+                        fill="#C9CDFB"
+                    />
+                    <path
+                        d="M24 0L36 12H28.5C26.0147 12 24 9.98528 24 7.5V0Z"
+                        fill="#7A86FB"
+                    />
+                </svg>
+            </div>
+        );
+    }
+
+    const pct = uploadingPct !== undefined ? Math.max(0, Math.min(100, Math.round(uploadingPct))) : 0;
+    // Preparing starts calmly at 10%; uploading rises smoothly 10% -> 100%; finalizing stays at 100%.
+    // Only remoteWaiting (receiver without progress data) gently bobs.
+    const effectivePct = remoteWaiting
+        ? 36
+        : stage === "preparing"
+            ? 10
+            : stage === "finalizing"
+                ? 100
+                : (10 + (pct / 100) * 90);
+    const waterY = 44 - (effectivePct / 100) * 44;
+    const displayPct = stage === "preparing" ? 0 : stage === "finalizing" ? 100 : pct;
+
+    return (
+        <div className="vc-dp2p-native-file-icon is-water" aria-hidden="true">
+            <svg width="36" height="44" viewBox="0 0 36 44" fill="none">
+                <defs>
+                    <clipPath id={clipId}>
+                        <path d="M4.5 0C2.01472 0 0 2.01472 0 4.5V39.5C0 41.9853 2.01472 44 4.5 44H31.5C33.9853 44 36 41.9853 36 39.5V12L24 0H4.5Z" />
+                    </clipPath>
+                    <linearGradient id={`${clipId}-grad`} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#38BDF8" />
+                        <stop offset="100%" stopColor="#5865F2" />
+                    </linearGradient>
+                </defs>
+
+                {/* Colorless / empty document base */}
+                <path
+                    d="M4.5 0.75C2.42893 0.75 0.75 2.42893 0.75 4.5V39.5C0.75 41.5711 2.42893 43.25 4.5 43.25H31.5C33.5711 43.25 35.25 41.5711 35.25 39.5V12.3107L23.6893 0.75H4.5Z"
+                    fill="rgba(255, 255, 255, 0.08)"
+                    stroke="rgba(201, 205, 251, 0.42)"
+                    strokeWidth="1.5"
+                />
+
+                {/* Animated rising water waves clipped to document silhouette */}
+                <g clipPath={`url(#${clipId})`}>
+                    <g
+                        className={`vc-dp2p-water-level${remoteWaiting ? " is-bobbing" : ""}`}
+                        style={{ transform: `translateY(${waterY.toFixed(2)}px)` }}
+                    >
+                        <path
+                            className="vc-dp2p-water-wave-back"
+                            d="M0 3 Q 9 0 18 3 T 36 3 T 54 3 T 72 3 L 72 52 L 0 52 Z"
+                            fill="rgba(56, 189, 248, 0.48)"
+                        />
+                        <path
+                            className="vc-dp2p-water-wave-front"
+                            d="M0 3 Q 9 6 18 3 T 36 3 T 54 3 T 72 3 L 72 52 L 0 52 Z"
+                            fill={`url(#${clipId}-grad)`}
+                        />
+                    </g>
+                </g>
+
+                {/* Folded corner */}
+                <path
+                    d="M24 0L36 12H28.5C26.0147 12 24 9.98528 24 7.5V0Z"
+                    fill="rgba(201, 205, 251, 0.32)"
+                />
+            </svg>
+            {!remoteWaiting && (
+                <span className="vc-dp2p-water-pct">
+                    {`${displayPct}%`}
+                </span>
+            )}
+        </div>
+    );
+}
+
+function ChatUploadingFileCard({ item, hideMsgText }: { item: ChatUploadItem; hideMsgText: boolean; }) {
+    const pct = item.total > 0 ? Math.min(100, Math.round((item.loaded / item.total) * 100)) : 0;
+    const providerName = PROVIDER_META[item.provider]?.name ?? item.provider;
+    const subParts: string[] = [formatBytes(item.size)];
+    if (item.stage === "preparing") {
+        subParts.push(`Preparando (${providerName})...`);
+    } else if (item.stage === "finalizing") {
+        subParts.push(`Procesando en ${providerName}...`);
+    } else if (item.speedBps && item.speedBps > 0) {
+        subParts.push(`${formatBytes(item.speedBps)}/s`);
+    }
+
+    return (
+        <div className={`vc-dp2p-native-file-card is-uploading vc-dp2p-hide-embeds${hideMsgText ? " vc-dp2p-hide-msg-text" : ""}`}>
+            <NativeDiscordFileIcon uploadingPct={pct} stage={item.stage} />
+            <div className="vc-dp2p-native-file-meta">
+                <span className="vc-dp2p-native-file-name is-static" title={item.filename}>
+                    {item.filename}
+                </span>
+                <span className="vc-dp2p-native-file-size">
+                    {subParts.join(" • ")}
+                </span>
+            </div>
+            {item.onCancel && (
+                <button
+                    type="button"
+                    className="vc-dp2p-native-file-cancel"
+                    title="Cancelar subida"
+                    aria-label="Cancelar subida"
+                    onClick={item.onCancel}
+                >
+                    ×
+                </button>
+            )}
+        </div>
+    );
+}
+
+function RemoteUploadingFileCard({ filename, sizeText, hideMsgText }: {
+    filename: string;
+    sizeText: string;
+    hideMsgText: boolean;
+}) {
+    return (
+        <div className={`vc-dp2p-native-file-card is-uploading vc-dp2p-hide-embeds${hideMsgText ? " vc-dp2p-hide-msg-text" : ""}`}>
+            <NativeDiscordFileIcon remoteWaiting />
+            <div className="vc-dp2p-native-file-meta">
+                <span className="vc-dp2p-native-file-name is-static" title={filename}>
+                    {filename}
+                </span>
+                <span className="vc-dp2p-native-file-size">
+                    El archivo se está subiendo a la nube... • {sizeText}
+                </span>
+            </div>
+        </div>
+    );
+}
+
+function NativeCompletedFileCard({ card, onDownload, onOpenWeb, openWebLabel, openWebTitle }: {
+    card: ParsedShareCard;
+    onDownload: () => void;
+    onOpenWeb?: () => void;
+    openWebLabel?: string;
+    openWebTitle?: string;
+}) {
+    const sizeLine = card.sizeText || PROVIDER_META[card.provider]?.name || "";
+    return (
+        <div className="vc-dp2p-native-file-card">
+            <NativeDiscordFileIcon />
+            <div className="vc-dp2p-native-file-meta">
+                <a
+                    href={card.url}
+                    className="vc-dp2p-native-file-name"
+                    title={`Descargar ${card.filename}`}
+                    onClick={e => {
+                        e.preventDefault();
+                        onDownload();
+                    }}
+                >
+                    {card.filename}
+                </a>
+                {sizeLine && <span className="vc-dp2p-native-file-size">{sizeLine}</span>}
+            </div>
+            {onOpenWeb && (
+                <button
+                    type="button"
+                    className="vc-dp2p-native-file-web-btn"
+                    title={openWebTitle || `Abrir ${card.filename} en la vista web`}
+                    aria-label={openWebTitle || `Abrir ${card.filename} en la vista web`}
+                    onClick={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onOpenWeb();
+                    }}
+                >
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.9" />
+                        <path
+                            d="M2.8 12h18.4M12 2.5c2.6 2.6 4 5.9 4 9.5s-1.4 6.9-4 9.5c-2.6-2.6-4-5.9-4-9.5s1.4-6.9 4-9.5Z"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                        />
+                    </svg>
+                </button>
+            )}
+        </div>
+    );
+}
 
 const TEMPLATE_LINE_RE = /(?:\u{1F4E6}\s*)?\*\*(.+?)\*\*\s*\(([^)]+)\)\s*—\s*\[Descargar por ([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gu;
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)(?:\s*\(([^)]+)\))?/g;
 const RAW_URL_RE = /https?:\/\/[^\s<>()]+/g;
+const REMOTE_UPLOADING_RE = /^Subiendo\s+(.+?)\s+\(([^)]+)\)\.\.\.$/;
 const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|mkv|ogv|avi|ts|m2ts)$/i;
+const ZIP_EXT_RE = /\.zip$/i;
 const NON_NATIVE_CONTAINER_RE = /\.(mkv|avi|ts|m2ts|wmv|flv)$/i;
+
+function isZipCard(card: ParsedShareCard): boolean {
+    if (ZIP_EXT_RE.test(card.filename)) return true;
+    const webrtcName = parseWebRtcShareUrl(card.url)?.filename;
+    if (webrtcName && ZIP_EXT_RE.test(webrtcName)) return true;
+    try {
+        const pathname = decodeURIComponent(new URL(card.url).pathname);
+        if (ZIP_EXT_RE.test(pathname)) return true;
+    } catch {
+        // ignore invalid URL
+    }
+    return false;
+}
+
+function extractRemoteUploadingInfo(content: string): { filename: string; sizeText: string; isPure: boolean; } | null {
+    const lines = content.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (!lines.length) return null;
+    for (const line of lines) {
+        const m = REMOTE_UPLOADING_RE.exec(line);
+        if (m) {
+            return {
+                filename: m[1].trim(),
+                sizeText: m[2].trim(),
+                isPure: lines.length === 1
+            };
+        }
+    }
+    return null;
+}
+
+function isPureShareMessage(content: string, cards: ParsedShareCard[]): boolean {
+    if (!cards.length) return false;
+    let remaining = content;
+    remaining = remaining.replace(TEMPLATE_LINE_RE, "");
+    remaining = remaining.replace(MARKDOWN_LINK_RE, "");
+    for (const c of cards) {
+        if (c.url) remaining = remaining.replaceAll(c.url, "");
+    }
+    remaining = remaining.replace(/\([^)]*\)/g, "").trim();
+    return remaining.length === 0;
+}
 
 interface RemoteSubtitleTrack {
     index: number;
@@ -398,10 +661,44 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
     const [resumeOfferSec, setResumeOfferSec] = useState<number | null>(null);
     const lastResumeSaveRef = useRef(0);
 
+    // WebRTC inline playback state (remote peer via loopback Range proxy)
+    const [webrtcProxyUrl, setWebrtcProxyUrl] = useState<string>("");
+    const [webrtcConnecting, setWebrtcConnecting] = useState(false);
+    const [webrtcError, setWebrtcError] = useState<string | null>(null);
+    const webrtcSessionRef = useRef<WebRtcInlineSession | null>(null);
+    const [remoteRemux, setRemoteRemux] = useState(false);
+    const [remoteCompat, setRemoteCompat] = useState(false);
+
+    // Duration & custom inline seekbar state (so remuxed/streamed videos know exact duration & jump anywhere!)
+    const [totalDuration, setTotalDuration] = useState(0);
+    const [absTimeSec, setAbsTimeSec] = useState(0);
+    const [isPaused, setIsPaused] = useState(false);
+    const [isMuted, setIsMuted] = useState(false);
+    const [volume, setVolume] = useState(1);
+
     const cf = useMemo(() => (card.provider === "cloudflare" ? extractCloudflareToken(card.url) : null), [card.url, card.provider]);
-    const resumeKey = `dp2p_pos_${cf ? cf.token : card.filename}`;
+    const webrtcInfo = useMemo(() => (card.provider === "webrtc" ? parseWebRtcShareUrl(card.url) : null), [card.url, card.provider]);
+
+    // If this WebRTC video belongs to the local user (sender), play directly from 127.0.0.1 with zero WebRTC overhead!
+    const localWebRtcCf = useMemo(() => {
+        if (!webrtcInfo) return null;
+        const st = controller.getState();
+        if (!st.port) return null;
+        const local = st.shares.find(s => s.provider === "webrtc" && s.token === webrtcInfo.token && s.status === "active");
+        if (!local) return null;
+        return {
+            origin: `http://127.0.0.1:${st.port}`,
+            token: local.token,
+            encodedName: encodeURIComponent(local.filename)
+        };
+    }, [webrtcInfo, playing]);
+
+    const streamHost = cf || localWebRtcCf;
+    const resumeKey = `dp2p_pos_${streamHost ? streamHost.token : (webrtcInfo ? webrtcInfo.token : card.filename)}`;
 
     useEffect(() => {
+        webrtcSessionRef.current?.close();
+        webrtcSessionRef.current = null;
         setPlaying(false);
         setVideoFailed(false);
         setVideoReady(false);
@@ -425,20 +722,107 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
         setActiveSubText("");
         setOpenPop(null);
         setResumeOfferSec(null);
+        setWebrtcProxyUrl("");
+        setWebrtcConnecting(false);
+        setWebrtcError(null);
+        setRemoteRemux(false);
+        setRemoteCompat(false);
+        setTotalDuration(0);
+        setAbsTimeSec(0);
+        setIsPaused(false);
         cuesCacheRef.current.clear();
     }, [card.url, card.filename]);
 
-    // Fetch /meta?fast=1 + OpenSubtitles /osubs
+    // Tear down remote WebRTC proxy session on unmount
     useEffect(() => {
-        if (!playing || card.provider !== "cloudflare" || pinLocked || expiredMsg) return;
-        if (!cf) {
+        return () => {
+            webrtcSessionRef.current?.close();
+            webrtcSessionRef.current = null;
+        };
+    }, []);
+
+    // Connect remote P2P inline stream: prefer Iroh QUIC when available, fallback to WebRTC
+    useEffect(() => {
+        if (!playing || card.provider !== "webrtc" || localWebRtcCf || !webrtcInfo) return;
+        let cancelled = false;
+        setWebrtcConnecting(true);
+        setWebrtcError(null);
+        setWebrtcProxyUrl("");
+        setVideoReady(false);
+
+        const connect = async () => {
+            if (webrtcInfo.irohNodeId) {
+                const irohPath = `/dl/${encodeURIComponent(webrtcInfo.token)}/${encodeURIComponent(webrtcInfo.filename)}`;
+                let irohUrl = buildIrohLoopbackUrl(webrtcInfo.irohNodeId, webrtcInfo.token, irohPath);
+                if (!irohUrl) {
+                    const ensured = await Native.ensureIroh().catch(() => null);
+                    if (ensured?.running && ensured.bridgePort) {
+                        const qs = new URLSearchParams({
+                            node: webrtcInfo.irohNodeId,
+                            token: webrtcInfo.token,
+                            path: irohPath
+                        });
+                        irohUrl = `http://127.0.0.1:${ensured.bridgePort}/iroh-stream?${qs.toString()}`;
+                    }
+                }
+                if (irohUrl && !cancelled) {
+                    try {
+                        const ac = new AbortController();
+                        const t = window.setTimeout(() => ac.abort(), 6000);
+                        const probe = await fetch(irohUrl, { method: "HEAD", signal: ac.signal });
+                        clearTimeout(t);
+                        if (probe.ok && !cancelled) {
+                            setWebrtcProxyUrl(irohUrl);
+                            setWebrtcConnecting(false);
+                            setMetaResolved(true);
+                            return;
+                        }
+                    } catch {
+                        // Fall back cleanly to WebRTC
+                    }
+                }
+            }
+
+            if (cancelled) return;
+            const { proxyUrl, session } = await startWebRtcInlineProxy(
+                card.url,
+                meta => Native.createP2pStreamProxy(meta),
+                streamId => { void Native.closeP2pStreamProxy(streamId); }
+            );
+            if (cancelled) {
+                session.close();
+                return;
+            }
+            webrtcSessionRef.current = session;
+            setWebrtcProxyUrl(proxyUrl);
+            setWebrtcConnecting(false);
+            setMetaResolved(true);
+        };
+
+        void connect().catch((err: any) => {
+            if (cancelled) return;
+            setWebrtcConnecting(false);
+            setWebrtcError(err?.message || "No se pudo conectar por P2P (emisor desconectado).");
+        });
+
+        return () => {
+            cancelled = true;
+            webrtcSessionRef.current?.close();
+            webrtcSessionRef.current = null;
+        };
+    }, [playing, card.provider, card.url, localWebRtcCf, webrtcInfo]);
+
+    // Fetch /meta?fast=1 + OpenSubtitles /osubs (for Cloudflare tunnels & local sender WebRTC videos)
+    useEffect(() => {
+        if (!playing || (card.provider !== "cloudflare" && !localWebRtcCf) || pinLocked || expiredMsg) return;
+        if (!streamHost) {
             setMetaResolved(true);
             return;
         }
 
         const ac = new AbortController();
         const authQs = authToken ? `&auth=${encodeURIComponent(authToken)}` : "";
-        fetch(`${cf.origin}/meta/${cf.token}?fast=1${authQs}`, { signal: ac.signal })
+        fetch(`${streamHost.origin}/meta/${streamHost.token}?fast=1${authQs}`, { signal: ac.signal })
             .then(async r => {
                 if (r.status === 401) {
                     setPinLocked(true);
@@ -465,6 +849,9 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                 const resolvedAudioIdx = defAudio ? defAudio.index : 0;
                 const needsRemux = data.directPlayable === false || resolvedAudioIdx !== 0;
 
+                if (Number.isFinite(Number(data.duration)) && Number(data.duration) > 0) {
+                    setTotalDuration(Number(data.duration));
+                }
                 setAudioTracks(audios);
                 setAudioIdx(resolvedAudioIdx);
                 setUseStream(needsRemux);
@@ -475,7 +862,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                         origin: t.origin || "native",
                         languageGroup: t.languageGroup || t.label || "Otro",
                         variantLabel: t.variantLabel || "Pista integrada",
-                        url: t.url.startsWith("http") ? t.url : `${cf.origin}${t.url}`
+                        url: t.url.startsWith("http") ? t.url : `${streamHost.origin}${t.url}`
                     }))
                     : [];
 
@@ -493,7 +880,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                 setMetaResolved(true);
 
                 // Background OpenSubtitles lookup (non-blocking)
-                const osubUrl = `${cf.origin}/osubs/${cf.token}${authToken ? `?auth=${encodeURIComponent(authToken)}` : ""}`;
+                const osubUrl = `${streamHost.origin}/osubs/${streamHost.token}${authToken ? `?auth=${encodeURIComponent(authToken)}` : ""}`;
                 fetch(osubUrl, { signal: ac.signal })
                     .then(r => (r.ok ? r.json() : null))
                     .then(osData => {
@@ -501,7 +888,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                         const osTracks: RemoteSubtitleTrack[] = osData.tracks.map((t: RemoteSubtitleTrack) => ({
                             ...t,
                             origin: "opensubtitles" as const,
-                            url: t.url.startsWith("http") ? t.url : `${cf.origin}${t.url}`
+                            url: t.url.startsWith("http") ? t.url : `${streamHost.origin}${t.url}`
                         }));
                         setSubTracks(prev => {
                             const nat = prev.filter(x => x.origin !== "opensubtitles");
@@ -517,7 +904,25 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
             });
 
         return () => ac.abort();
-    }, [playing, cf, card.provider, card.filename, authToken, pinLocked, expiredMsg]);
+    }, [playing, streamHost, card.provider, card.filename, authToken, pinLocked, expiredMsg, localWebRtcCf]);
+
+    // Probe exact video duration in background for remote Pomf2/VikingFile/WebRTC streams
+    useEffect(() => {
+        if (!playing || streamHost || totalDuration > 0 || pinLocked || expiredMsg) return;
+        const probeTarget = card.provider === "webrtc" ? webrtcProxyUrl : card.url;
+        const localPort = controller.getState().port;
+        if (!probeTarget || !localPort) return;
+        const ac = new AbortController();
+        fetch(`http://127.0.0.1:${localPort}/remote-probe?u=${encodeURIComponent(probeTarget)}`, { signal: ac.signal })
+            .then(r => (r.ok ? r.json() : null))
+            .then(data => {
+                if (!ac.signal.aborted && Number.isFinite(Number(data?.duration)) && Number(data.duration) > 0) {
+                    setTotalDuration(Number(data.duration));
+                }
+            })
+            .catch(() => { /* ignore probe failure */ });
+        return () => ac.abort();
+    }, [playing, streamHost, card.provider, card.url, webrtcProxyUrl, totalDuration, pinLocked, expiredMsg]);
 
     // Check localStorage resume timestamp when video starts playing
     useEffect(() => {
@@ -606,11 +1011,11 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
 
     async function handleUnlockPin(e: React.FormEvent) {
         e.preventDefault();
-        if (!cf || !pinInput.trim() || pinBusy) return;
+        if (!streamHost || !pinInput.trim() || pinBusy) return;
         setPinBusy(true);
         setPinError(false);
         try {
-            const r = await fetch(`${cf.origin}/auth/${cf.token}`, {
+            const r = await fetch(`${streamHost.origin}/auth/${streamHost.token}`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ pin: pinInput.trim() })
@@ -675,35 +1080,54 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
     }
 
     const isVikDirect = card.provider === "vikingfile" && isVikingDirectUrl(card.url);
-    const canStreamInline = isVideoCard(card) && (card.provider === "cloudflare" || card.provider === "litterbox" || card.provider === "pomf2" || isVikDirect) && !videoFailed;
+    const isWebRtcVideo = card.provider === "webrtc" && Boolean(webrtcInfo) && isVideoCard(card);
+    const canStreamInline = isVideoCard(card) && (card.provider === "cloudflare" || card.provider === "litterbox" || card.provider === "pomf2" || isVikDirect || isWebRtcVideo) && !videoFailed;
 
     if (canStreamInline) {
-        const needsMetaWait = Boolean(cf) && !metaResolved;
-        const needsStream = Boolean(cf) && (useStream || quality !== "orig" || audioIdx !== 0 || forceCompat);
+        const waitingWebRtcProxy = isWebRtcVideo && !localWebRtcCf && (webrtcConnecting || (!webrtcProxyUrl && !webrtcError));
+        const needsMetaWait = (Boolean(streamHost) && !metaResolved) || waitingWebRtcProxy;
+        const needsStream = Boolean(streamHost) && (useStream || quality !== "orig" || audioIdx !== 0 || forceCompat);
         const authQs = authToken ? `auth=${encodeURIComponent(authToken)}` : "";
-        const baseStream = cf
+        const rawRemoteSource = isWebRtcVideo ? webrtcProxyUrl : card.url;
+        const localPort = controller.getState().port;
+        const baseStream = streamHost
             ? (needsStream
-                ? `${cf.origin}/stream/${cf.token}?a=${audioIdx}&q=${quality}&t=${streamStartSec}${forceCompat ? "&compat=1" : ""}${authQs ? `&${authQs}` : ""}`
-                : `${cf.origin}/dl/${cf.token}/${cf.encodedName}?inline=1${authQs ? `&${authQs}` : ""}`)
+                ? `${streamHost.origin}/stream/${streamHost.token}?a=${audioIdx}&q=${quality}&t=${streamStartSec}${forceCompat ? "&compat=1" : ""}${authQs ? `&${authQs}` : ""}`
+                : `${streamHost.origin}/dl/${streamHost.token}/${streamHost.encodedName}?inline=1${authQs ? `&${authQs}` : ""}`)
+            : (remoteRemux && localPort && rawRemoteSource
+                ? `http://127.0.0.1:${localPort}/remote-stream?u=${encodeURIComponent(rawRemoteSource)}${streamStartSec > 0 ? `&t=${streamStartSec}` : ""}${remoteCompat ? "&compat=1" : ""}`
+                : rawRemoteSource);
+        const downloadUrl = streamHost
+            ? `${streamHost.origin}/dl/${streamHost.token}/${streamHost.encodedName}?download=1${authQs ? `&${authQs}` : ""}`
             : card.url;
-        const downloadUrl = cf
-            ? `${cf.origin}/dl/${cf.token}/${cf.encodedName}?download=1${authQs ? `&${authQs}` : ""}`
-            : card.url;
-        const streamUrl = retryAttempt > 0
+        const streamUrl = baseStream && retryAttempt > 0
             ? `${baseStream}${baseStream.includes("?") ? "&" : "?"}r=${retryAttempt}`
             : baseStream;
 
         const handleVideoError = () => {
-            if (pinLocked || expiredMsg) return;
-            if (cf && !useStream) {
+            if (pinLocked || expiredMsg || webrtcError) return;
+            if (streamHost && !useStream) {
                 setVideoReady(false);
                 setUseStream(true);
                 setRetryAttempt(0);
                 return;
             }
-            if (cf && useStream && !forceCompat) {
+            if (streamHost && useStream && !forceCompat) {
                 setVideoReady(false);
                 setForceCompat(true);
+                setRetryAttempt(0);
+                return;
+            }
+            // Fallback: automatically remux/transcode MKV/AVI/TS from Pomf2/VikingFile/WebRTC via local ffmpeg
+            if (!streamHost && localPort && rawRemoteSource && !remoteRemux) {
+                setVideoReady(false);
+                setRemoteRemux(true);
+                setRetryAttempt(0);
+                return;
+            }
+            if (!streamHost && localPort && rawRemoteSource && remoteRemux && !remoteCompat) {
+                setVideoReady(false);
+                setRemoteCompat(true);
                 setRetryAttempt(0);
                 return;
             }
@@ -713,6 +1137,45 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
             } else {
                 setVideoFailed(true);
                 setPlaying(false);
+            }
+        };
+
+        const useCustomOsc = (Boolean(streamHost) && needsStream) || remoteRemux;
+
+        const seekToAbsolute = (targetSec: number) => {
+            const clamped = totalDuration > 0 ? Math.max(0, Math.min(totalDuration - 0.5, targetSec)) : Math.max(0, targetSec);
+            const v = videoRef.current;
+            if (useCustomOsc) {
+                setVideoReady(false);
+                setAbsTimeSec(clamped);
+                setStreamStartSec(Math.floor(clamped));
+            } else if (v) {
+                v.currentTime = clamped;
+                setAbsTimeSec(clamped);
+            }
+        };
+
+        const handleOpenFloatingPip = async () => {
+            const v = videoRef.current;
+            try {
+                if (document.pictureInPictureElement) {
+                    await document.exitPictureInPicture();
+                    return;
+                }
+                if (v && typeof v.requestPictureInPicture === "function") {
+                    v.disablePictureInPicture = false;
+                    await v.requestPictureInPicture();
+                    return;
+                }
+            } catch {
+                // fall back to native always-on-top floating window
+            }
+            const pipTarget = streamHost
+                ? `${streamHost.origin}/watch/${streamHost.token}${authQs ? `?${authQs}` : ""}`
+                : buildWebPlayerUrl(card);
+            const ok = await Native.openFloatingPip(pipTarget, 520, 293).catch(() => false);
+            if (!ok) {
+                showToast({ text: "No se pudo abrir PiP flotante", variant: "critical" });
             }
         };
 
@@ -729,7 +1192,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                     >
                         <div className="vc-dp2p-video-badge">
                             <CustomP2PIcon />
-                            <span>DiscordP2P</span>
+                            <span>{card.provider === "webrtc" ? "DiscordP2P · WebRTC" : "DiscordP2P"}</span>
                         </div>
                         <div className="vc-dp2p-video-playbtn" aria-hidden="true">
                             <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
@@ -744,6 +1207,21 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                 ) : expiredMsg ? (
                     <div className="vc-dp2p-pin-gate">
                         <div className="vc-dp2p-pin-title">{expiredMsg}</div>
+                    </div>
+                ) : webrtcError ? (
+                    <div className="vc-dp2p-pin-gate">
+                        <div className="vc-dp2p-pin-title">{webrtcError}</div>
+                        <button
+                            type="button"
+                            className="vc-dp2p-pin-btn"
+                            onClick={() => {
+                                setWebrtcError(null);
+                                setPlaying(false);
+                                window.setTimeout(() => setPlaying(true), 80);
+                            }}
+                        >
+                            Reintentar
+                        </button>
                     </div>
                 ) : pinLocked ? (
                     <form className="vc-dp2p-pin-gate" onSubmit={e => void handleUnlockPin(e)}>
@@ -771,7 +1249,9 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                     <>
                         {!videoReady && (
                             <div className="vc-dp2p-video-loading">
-                                Conectando con el vídeo...
+                                {waitingWebRtcProxy
+                                    ? "Conectando P2P con el emisor..."
+                                    : (remoteRemux ? "Convirtiendo formato MKV en directo..." : "Conectando con el vídeo...")}
                             </div>
                         )}
                         {resumeOfferSec && videoReady && (
@@ -791,23 +1271,43 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                                 Continuar en {fmtShortTime(resumeOfferSec)}
                             </button>
                         )}
-                        {!needsMetaWait && (
+                        {!needsMetaWait && streamUrl && (
                             <video
                                 ref={videoRef}
                                 key={streamUrl}
                                 className={videoReady ? "vc-dp2p-video-player" : "vc-dp2p-video-player vc-dp2p-video-player-pending"}
-                                controls
+                                controls={!useCustomOsc}
                                 autoPlay
                                 playsInline
                                 preload="auto"
-                                crossOrigin={card.provider === "cloudflare" ? "anonymous" : undefined}
+                                crossOrigin={streamHost ? "anonymous" : undefined}
                                 src={streamUrl}
-                                onLoadedMetadata={() => setVideoReady(true)}
+                                onLoadedMetadata={() => {
+                                    setVideoReady(true);
+                                    const v = videoRef.current;
+                                    if (v && Number.isFinite(v.duration) && v.duration > 0 && totalDuration <= 0) {
+                                        setTotalDuration(v.duration);
+                                    }
+                                    if (v) {
+                                        v.volume = volume;
+                                        v.muted = isMuted;
+                                    }
+                                }}
                                 onCanPlay={() => setVideoReady(true)}
+                                onPlay={() => setIsPaused(false)}
+                                onPause={() => setIsPaused(true)}
+                                onClick={() => {
+                                    if (!useCustomOsc) return;
+                                    const v = videoRef.current;
+                                    if (!v) return;
+                                    if (v.paused) v.play().catch(() => { /* ignore */ });
+                                    else v.pause();
+                                }}
                                 onTimeUpdate={() => {
                                     const v = videoRef.current;
                                     if (!v) return;
-                                    const absTime = (needsStream ? streamStartSec : 0) + (v.currentTime || 0);
+                                    const absTime = (useCustomOsc ? streamStartSec : 0) + (v.currentTime || 0);
+                                    setAbsTimeSec(absTime);
                                     if (activeSubIdx >= 0) {
                                         const cues = cuesCacheRef.current.get(activeSubIdx);
                                         if (cues) {
@@ -819,7 +1319,8 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                                     if (now - lastResumeSaveRef.current > 2500 && absTime > 5) {
                                         lastResumeSaveRef.current = now;
                                         try {
-                                            if (Number.isFinite(v.duration) && v.duration > 30 && absTime >= v.duration - 10) {
+                                            const durRef = totalDuration > 0 ? totalDuration : (Number.isFinite(v.duration) ? v.duration : 0);
+                                            if (durRef > 30 && absTime >= durRef - 10) {
                                                 localStorage.removeItem(resumeKey);
                                             } else {
                                                 localStorage.setItem(resumeKey, String(Math.floor(absTime)));
@@ -833,13 +1334,116 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                                 onError={handleVideoError}
                             />
                         )}
+                        {useCustomOsc && !needsMetaWait && streamUrl && (
+                            <div className={`vc-dp2p-inline-osc ${isPaused ? "paused" : ""}`}>
+                                <div
+                                    className="vc-dp2p-inline-seek"
+                                    onClick={e => {
+                                        if (totalDuration <= 0) return;
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                                        seekToAbsolute(ratio * totalDuration);
+                                    }}
+                                    title="Saltar a cualquier minuto"
+                                >
+                                    <div className="vc-dp2p-inline-seek-track">
+                                        <div
+                                            className="vc-dp2p-inline-seek-fill"
+                                            style={{ width: `${totalDuration > 0 ? Math.min(100, (absTimeSec / totalDuration) * 100) : 0}%` }}
+                                        />
+                                    </div>
+                                    <div
+                                        className="vc-dp2p-inline-seek-thumb"
+                                        style={{ left: `${totalDuration > 0 ? Math.min(100, (absTimeSec / totalDuration) * 100) : 0}%` }}
+                                    />
+                                </div>
+                                <div className="vc-dp2p-inline-osc-row">
+                                    <div className="vc-dp2p-inline-osc-group">
+                                        <button
+                                            type="button"
+                                            className="vc-dp2p-osc-btn"
+                                            title={isPaused ? "Reproducir" : "Pausar"}
+                                            onClick={() => {
+                                                const v = videoRef.current;
+                                                if (!v) return;
+                                                if (v.paused) v.play().catch(() => { /* ignore */ });
+                                                else v.pause();
+                                            }}
+                                        >
+                                            {isPaused ? (
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+                                            ) : (
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+                                            )}
+                                        </button>
+                                        <button type="button" className="vc-dp2p-osc-btn" title="-10s" onClick={() => seekToAbsolute(absTimeSec - 10)}>-10s</button>
+                                        <button type="button" className="vc-dp2p-osc-btn" title="+10s" onClick={() => seekToAbsolute(absTimeSec + 10)}>+10s</button>
+                                        <button
+                                            type="button"
+                                            className="vc-dp2p-osc-btn"
+                                            title={isMuted ? "Activar sonido" : "Silenciar"}
+                                            onClick={() => {
+                                                const next = !isMuted;
+                                                setIsMuted(next);
+                                                if (videoRef.current) videoRef.current.muted = next;
+                                            }}
+                                        >
+                                            {isMuted ? "Mute" : "Vol"}
+                                        </button>
+                                        <input
+                                            type="range"
+                                            className="vc-dp2p-inline-vol"
+                                            min={0}
+                                            max={1}
+                                            step={0.05}
+                                            value={isMuted ? 0 : volume}
+                                            aria-label="Volumen"
+                                            onChange={e => {
+                                                const next = Number(e.target.value);
+                                                setVolume(next);
+                                                setIsMuted(next === 0);
+                                                if (videoRef.current) {
+                                                    videoRef.current.volume = next;
+                                                    videoRef.current.muted = next === 0;
+                                                }
+                                            }}
+                                        />
+                                        <span className="vc-dp2p-inline-time">
+                                            {fmtShortTime(absTimeSec)} / {totalDuration > 0 ? fmtShortTime(totalDuration) : "--:--"}
+                                        </span>
+                                    </div>
+                                    <div className="vc-dp2p-inline-osc-group">
+                                        <button
+                                            type="button"
+                                            className="vc-dp2p-osc-btn"
+                                            title="PiP flotante"
+                                            onClick={() => { void handleOpenFloatingPip(); }}
+                                        >
+                                            PiP
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="vc-dp2p-osc-btn"
+                                            title="Pantalla completa"
+                                            onClick={() => {
+                                                const wrap = videoRef.current?.parentElement;
+                                                if (document.fullscreenElement) document.exitFullscreen().catch(() => { /* ignore */ });
+                                                else wrap?.requestFullscreen?.().catch(() => { /* ignore */ });
+                                            }}
+                                        >
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" /></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
                         {activeSubText && (
                             <div className="vc-dp2p-inline-subs">{activeSubText}</div>
                         )}
                     </>
                 )}
 
-                {playing && !pinLocked && !expiredMsg && cf && (
+                {playing && !pinLocked && !expiredMsg && !webrtcError && streamHost && (
                     <div className="vc-dp2p-inline-controls">
                         {audioTracks.length > 0 && (
                             <div className="vc-dp2p-ctrl-rel">
@@ -982,6 +1586,15 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                 )}
 
                 <div className="vc-dp2p-video-overlay">
+                    {playing && !pinLocked && !expiredMsg && !webrtcError && (
+                        <Button
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => { void handleOpenFloatingPip(); }}
+                        >
+                            PiP
+                        </Button>
+                    )}
                     <Button
                         size="xs"
                         variant="secondary"
@@ -1000,6 +1613,15 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                         size="xs"
                         variant="primary"
                         onClick={() => {
+                            if (card.provider === "webrtc" && !localWebRtcCf) {
+                                showToast({ text: "Descargando por P2P..." });
+                                void downloadWebRtcInDiscord(card.url).then(() => {
+                                    showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
+                                }).catch((err: any) => {
+                                    showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });
+                                });
+                                return;
+                            }
                             void controller.startDownload({
                                 url: downloadUrl,
                                 filename: card.filename,
@@ -1017,10 +1639,10 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
         );
     }
 
-    if (isVideoCard(card) && videoFailed && (card.provider === "pomf2" || card.provider === "cloudflare" || isVikDirect)) {
+    if (isVideoCard(card) && videoFailed && (card.provider === "pomf2" || card.provider === "cloudflare" || isVikDirect || isWebRtcVideo)) {
         const authQs = authToken ? `auth=${encodeURIComponent(authToken)}` : "";
-        const dlUrl = cf
-            ? `${cf.origin}/dl/${cf.token}/${cf.encodedName}?download=1${authQs ? `&${authQs}` : ""}`
+        const dlUrl = streamHost
+            ? `${streamHost.origin}/dl/${streamHost.token}/${streamHost.encodedName}?download=1${authQs ? `&${authQs}` : ""}`
             : card.url;
         return (
             <div className="vc-dp2p-video-fallback">
@@ -1040,6 +1662,15 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                         size="xs"
                         variant="primary"
                         onClick={() => {
+                            if (card.provider === "webrtc" && !localWebRtcCf) {
+                                showToast({ text: "Descargando por P2P..." });
+                                void downloadWebRtcInDiscord(card.url).then(() => {
+                                    showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
+                                }).catch((err: any) => {
+                                    showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });
+                                });
+                                return;
+                            }
                             void controller.startDownload({
                                 url: dlUrl,
                                 filename: card.filename,
@@ -1057,51 +1688,133 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
         );
     }
 
+    const triggerP2pOrDirectDownload = (fallbackDlUrl: string) => {
+        if (card.provider === "webrtc" && !localWebRtcCf) {
+            if (webrtcInfo?.irohNodeId) {
+                const irohPath = `/dl/${encodeURIComponent(webrtcInfo.token)}/${encodeURIComponent(webrtcInfo.filename)}`;
+                const irohDlUrl = buildIrohLoopbackUrl(webrtcInfo.irohNodeId, webrtcInfo.token, irohPath);
+                if (irohDlUrl) {
+                    void controller.startDownload({
+                        url: irohDlUrl,
+                        filename: card.filename,
+                        provider: "webrtc",
+                        threads: 6
+                    }).catch(() => {
+                        showToast({ text: "Descargando por WebRTC..." });
+                        void downloadWebRtcInDiscord(card.url).then(() => {
+                            showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
+                        }).catch((err: any) => {
+                            showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });
+                        });
+                    });
+                    return;
+                }
+            }
+            showToast({ text: "Descargando por P2P..." });
+            void downloadWebRtcInDiscord(card.url).then(() => {
+                showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
+            }).catch((err: any) => {
+                showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });
+            });
+            return;
+        }
+        void controller.startDownload({
+            url: fallbackDlUrl,
+            filename: card.filename,
+            provider: card.provider,
+            threads: 6
+        }).catch((err: any) => {
+            showToast({ text: err?.message || "Error iniciando descarga", variant: "critical" });
+        });
+    };
+
     if (card.provider === "gofile") {
         return (
-            <div className="vc-dp2p-gofile-bar">
-                <Button
-                    size="xs"
-                    variant="primary"
-                    onClick={() => {
-                        void controller.openGofileDownload(card.url, card.filename);
-                    }}
-                >
-                    Descarga rápida (Gofile)
-                </Button>
-            </div>
+            <NativeCompletedFileCard
+                card={card}
+                onDownload={() => void controller.openGofileDownload(card.url, card.filename)}
+            />
         );
     }
 
     if (card.provider === "vikingfile") {
         return (
-            <div className="vc-dp2p-gofile-bar">
-                <Button
-                    size="xs"
-                    variant="primary"
-                    onClick={() => {
-                        void controller.openVikingFileDownload(card.url, card.filename);
-                    }}
-                >
-                    {isVikDirect ? "Descarga rápida (6 hilos)" : "Descarga rápida (VikingFile)"}
-                </Button>
-            </div>
+            <NativeCompletedFileCard
+                card={card}
+                onDownload={() => void controller.openVikingFileDownload(card.url, card.filename)}
+            />
         );
     }
 
-    // Only render the inline video player; do not render custom attachment cards in chat
+    if (card.provider === "pomf2" || card.provider === "webrtc" || card.provider === "cloudflare") {
+        const dlTarget = streamHost
+            ? `${streamHost.origin}/dl/${streamHost.token}/${streamHost.encodedName}?download=1`
+            : card.url;
+        const canOpenWebZip = (card.provider === "webrtc" || card.provider === "cloudflare") && isZipCard(card);
+        const openWebZipView = () => {
+            if (cf) {
+                window.open(`${cf.origin}/watch/${cf.token}`, "_blank", "noopener,noreferrer");
+                return;
+            }
+            if (webrtcInfo) {
+                const st = controller.getState();
+                const local = st.port
+                    ? st.shares.find(s => s.provider === "webrtc" && s.token === webrtcInfo.token && s.status === "active")
+                    : undefined;
+                if (local && st.port) {
+                    window.open(`http://127.0.0.1:${st.port}/watch/${local.token}`, "_blank", "noopener,noreferrer");
+                    return;
+                }
+            }
+            window.open(card.url, "_blank", "noopener,noreferrer");
+        };
+        return (
+            <NativeCompletedFileCard
+                card={card}
+                onDownload={() => triggerP2pOrDirectDownload(dlTarget)}
+                onOpenWeb={canOpenWebZip ? openWebZipView : undefined}
+                openWebLabel="Ver en web"
+                openWebTitle="Abrir vista web con carátulas y explorador del ZIP"
+            />
+        );
+    }
+
     return null;
 }
 
 export function ShareAttachmentCard({ message }: { message: Message; }) {
-    const cards = extractShareCards(message.content || "");
-    if (!cards.length) return null;
+    const content = message.content || "";
+    const activeUpload = useChatUpload(message.id);
+    const cards = extractShareCards(content);
 
-    return (
-        <div>
-            {cards.map(card => (
-                <ShareCardItem key={card.url} card={card} />
-            ))}
-        </div>
-    );
+    // As soon as the message is patched with the real link, switch atomically to the final card
+    if (cards.length > 0) {
+        const pureShare = isPureShareMessage(content, cards);
+        return (
+            <div className={`vc-dp2p-hide-embeds${pureShare ? " vc-dp2p-hide-msg-text" : ""}`}>
+                {cards.map(card => (
+                    <ShareCardItem key={card.url} card={card} />
+                ))}
+            </div>
+        );
+    }
+
+    if (activeUpload) {
+        const remoteInfo = extractRemoteUploadingInfo(content);
+        const hideMsgText = Boolean(remoteInfo?.isPure);
+        return <ChatUploadingFileCard item={activeUpload} hideMsgText={hideMsgText} />;
+    }
+
+    const remoteUploading = extractRemoteUploadingInfo(content);
+    if (remoteUploading) {
+        return (
+            <RemoteUploadingFileCard
+                filename={remoteUploading.filename}
+                sizeText={remoteUploading.sizeText}
+                hideMsgText={remoteUploading.isPure}
+            />
+        );
+    }
+
+    return null;
 }

@@ -8,7 +8,7 @@
 ;       4. Parche minimo en Discord (unicamente DiscordP2P, sin plugins extra)
 
 #define MyAppName "DiscordP2P"
-#define MyAppVersion "2.8.0"
+#define MyAppVersion "2.9.0"
 #define MyAppPublisher "MVP-Savyn"
 #define MyAppURL "https://mvp-savyn.github.io/DiscordP2P/"
 
@@ -77,6 +77,7 @@ Source: "Install-DiscordP2P.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deletea
 Source: "..\LICENSE"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: ignoreversion; Check: not IsUninstallChosen
 Source: "assets\discordp2p.ico"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: ignoreversion; Check: not IsUninstallChosen
 Source: "..\release-out\DiscordP2P-VencordHelper.exe"; DestDir: "{app}"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: ignoreversion; Check: not IsUninstallChosen
+Source: "..\release-out\bundles\DiscordP2P-Iroh.exe"; DestDir: "{app}\bin"; Components: discordpatch\vencord discordpatch\equicord discordpatch\existing discordpatch\minimal; Flags: ignoreversion; Check: not IsUninstallChosen
 
 ; Mode 1 & Mode 3: Non-destructive Add-on Chain-Loader (chained on top of official Vencord or existing Vencord/Equicord)
 Source: "..\release-out\bundles\addon-dist\*"; DestDir: "{app}\bundles\addon-dist"; Components: discordpatch\vencord discordpatch\existing; Flags: ignoreversion recursesubdirs; Check: not IsUninstallChosen
@@ -260,6 +261,7 @@ var
 begin
   Result := '';
   Exec('taskkill.exe', '/F /IM DiscordP2P-Standalone.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM DiscordP2P-Iroh.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM cloudflared.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 

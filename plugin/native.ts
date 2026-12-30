@@ -14,8 +14,11 @@ import {
     startNativeDownload
 } from "./nativeDownloader";
 import { deleteFromGofile, uploadToGofile, uploadToLitterbox, uploadToPomf2, uploadToVikingFile } from "./nativeHosts";
+import { ensureIrohHelper, findIrohBinaryPath, getIrohStatus as getNativeIrohStatus, type IrohStatus, stopIrohHelper } from "./nativeIroh";
 import { closeRpcBridgeServer, ensureRpcBridgeServer, getActiveRpcState as getNativeRpcState } from "./nativeRpcBridge";
 import {
+    closeP2pStreamProxy as closeServerP2pStreamProxy,
+    createP2pStreamProxy as createServerP2pStreamProxy,
     ensureHttpServer,
     getAllShares,
     getShareById,
@@ -51,9 +54,15 @@ CspPolicies["0.peerjs.com"] = ConnectSrc;
 CspPolicies["*.peerjs.com"] = ConnectSrc;
 CspPolicies["wss://0.peerjs.com"] = ConnectSrc;
 CspPolicies["wss://*.peerjs.com"] = ConnectSrc;
+CspPolicies["api.themoviedb.org"] = ConnectSrc;
+CspPolicies["image.tmdb.org"] = ["connect-src", "img-src"];
+CspPolicies["opensubtitles-v3.strem.io"] = ConnectSrc;
+CspPolicies["http://127.0.0.1:*"] = [...new Set([...(CspPolicies["http://127.0.0.1:*"] || []), ...ImageAndMediaSrc])];
+CspPolicies["127.0.0.1:*"] = [...new Set([...(CspPolicies["127.0.0.1:*"] || []), ...ImageAndMediaSrc])];
 
 app.once("before-quit", () => {
     closeRpcBridgeServer();
+    stopIrohHelper();
     void closeUpnpP2PServer();
     if (pipWindow && !pipWindow.isDestroyed()) {
         try { pipWindow.close(); } catch {}
@@ -61,7 +70,30 @@ app.once("before-quit", () => {
     }
 });
 
+export async function getIrohStatus(_?: IpcMainInvokeEvent): Promise<IrohStatus> {
+    return getNativeIrohStatus();
+}
+
+export async function ensureIroh(_?: IpcMainInvokeEvent): Promise<IrohStatus> {
+    const srv = await ensureHttpServer();
+    return ensureIrohHelper(srv.port);
+}
+
 let pipWindow: BrowserWindow | null = null;
+
+export async function createP2pStreamProxy(
+    _: IpcMainInvokeEvent,
+    input: { filename: string; size: number; mimeType?: string; }
+) {
+    return createServerP2pStreamProxy(input);
+}
+
+export async function closeP2pStreamProxy(
+    _: IpcMainInvokeEvent,
+    streamId: string
+): Promise<boolean> {
+    return closeServerP2pStreamProxy(streamId);
+}
 
 export async function openFloatingPip(
     _: IpcMainInvokeEvent,
@@ -175,7 +207,9 @@ export async function allowInFirewall(_?: IpcMainInvokeEvent): Promise<FirewallS
         return { supported: false, allowed: true };
     }
     const exePath = path.resolve(process.execPath);
+    const irohBin = findIrohBinaryPath();
     const escapedExe = exePath.replace(/'/g, "''");
+    const escapedIroh = irohBin ? path.resolve(irohBin).replace(/'/g, "''") : "";
     const tmpScriptPath = path.join(os.tmpdir(), `dp2p-fw-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.ps1`);
     const elevatedScript = [
         "$ErrorActionPreference = 'SilentlyContinue'",
@@ -190,7 +224,14 @@ export async function allowInFirewall(_?: IpcMainInvokeEvent): Promise<FirewallS
         "Get-NetFirewallRule -DisplayName 'DiscordP2P (TCP)' | Remove-NetFirewallRule",
         "Get-NetFirewallRule -DisplayName 'DiscordP2P (UDP)' | Remove-NetFirewallRule",
         "New-NetFirewallRule -DisplayName 'DiscordP2P (TCP)' -Direction Inbound -Program $exe -Protocol TCP -Action Allow -Profile Any -Enabled True | Out-Null",
-        "New-NetFirewallRule -DisplayName 'DiscordP2P (UDP)' -Direction Inbound -Program $exe -Protocol UDP -Action Allow -Profile Any -Enabled True | Out-Null"
+        "New-NetFirewallRule -DisplayName 'DiscordP2P (UDP)' -Direction Inbound -Program $exe -Protocol UDP -Action Allow -Profile Any -Enabled True | Out-Null",
+        ...(escapedIroh ? [
+            `$irohExe = '${escapedIroh}'`,
+            "Get-NetFirewallRule -DisplayName 'DiscordP2P Iroh (UDP)' | Remove-NetFirewallRule",
+            "Get-NetFirewallRule -DisplayName 'DiscordP2P Iroh (TCP)' | Remove-NetFirewallRule",
+            "New-NetFirewallRule -DisplayName 'DiscordP2P Iroh (UDP)' -Direction Inbound -Program $irohExe -Protocol UDP -Action Allow -Profile Any -Enabled True | Out-Null",
+            "New-NetFirewallRule -DisplayName 'DiscordP2P Iroh (TCP)' -Direction Inbound -Program $irohExe -Protocol TCP -Action Allow -Profile Any -Enabled True | Out-Null"
+        ] : [])
     ].join("\r\n");
 
     try {
@@ -219,12 +260,15 @@ export async function initNative(_: IpcMainInvokeEvent, hidePreviewNames: boolea
     }
     const srv = await ensureHttpServer();
     await ensureRpcBridgeServer();
+    void ensureIrohHelper(srv.port);
     const shares = loadPersistedShares();
     const tunnel = await getTunnelState();
+    const iroh = getNativeIrohStatus();
     return {
         port: srv.port,
         shares,
-        tunnel
+        tunnel,
+        iroh
     };
 }
 

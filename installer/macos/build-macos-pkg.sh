@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Builds DiscordP2P-macOS-Installer.pkg (native graphical macOS Installer)
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="${1:-2.8.0}"
+VERSION="${1:-2.9.0}"
 ADDON_DIST="${2:-$ROOT_DIR/release-out/bundles/addon-dist}"
 OUT_DIR="$ROOT_DIR/release-out/macos"
 WORK_DIR="$(mktemp -d)"
@@ -32,7 +32,7 @@ cat > "$WORK_DIR/resources/welcome.html" <<'EOF'
   <h2>Bienvenido al instalador de DiscordP2P</h2>
   <p>Este asistente instalará <strong>DiscordP2P</strong> de forma automática y no destructiva sobre tu instalación de Discord (con soporte para Vencord y Equicord), sin que tengas que usar la terminal.</p>
   <ul>
-    <li>Envía archivos y carpetas sin límite de tamaño con Túnel Cloudflare.</li>
+    <li>Envía archivos y carpetas sin límite de tamaño con GoFile, Pomf2, VikingFile y P2P directo.</li>
     <li>Explorador de carpetas/ZIP con descargas en paralelo y reproductor estilo mpv.</li>
     <li>Compatible con Apple Silicon (M1–M4) e Intel.</li>
   </ul>

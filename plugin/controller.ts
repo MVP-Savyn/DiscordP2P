@@ -33,16 +33,35 @@ export type SelectedFileEntry =
         entries: WebFolderEntryMeta[];
     };
 
+export interface IrohRuntimeState {
+    available: boolean;
+    running: boolean;
+    nodeId: string | null;
+    bridgePort: number | null;
+    binaryPath: string | null;
+    error?: string | null;
+}
+
 export interface PluginRuntimeState {
     initialized: boolean;
     port: number | null;
     tunnel: TunnelState;
+    iroh: IrohRuntimeState;
     shares: ShareRecord[];
     speedByShareId: Record<string, number>;
     pendingByChannel: Record<string, SelectedFileEntry[]>;
     activeUploads: UploadProgress[];
     downloads: DownloadTask[];
 }
+
+const DEFAULT_IROH: IrohRuntimeState = {
+    available: false,
+    running: false,
+    nodeId: null,
+    bridgePort: null,
+    binaryPath: null,
+    error: null
+};
 
 const DEFAULT_TUNNEL: TunnelState = {
     running: false,
@@ -60,6 +79,7 @@ class DiscordP2PController {
         initialized: false,
         port: null,
         tunnel: DEFAULT_TUNNEL,
+        iroh: DEFAULT_IROH,
         shares: [],
         speedByShareId: {},
         pendingByChannel: {},
@@ -116,7 +136,7 @@ class DiscordP2PController {
         });
 
         for (const share of res.shares) {
-            if (share.provider === "webrtc" && share.filePath && share.status === "active") {
+            if (share.provider === "webrtc" && (share.filePath || share.folderPath || share.filePaths?.length) && share.status === "active") {
                 this.seeder.addSource({ share, localServerPort: res.port });
             }
         }
@@ -125,16 +145,16 @@ class DiscordP2PController {
             initialized: true,
             port: res.port,
             tunnel: res.tunnel,
+            iroh: res.iroh || DEFAULT_IROH,
             shares: res.shares
         });
 
         this.startStatsPoll();
 
-        if (settings.store.autoStartTunnel && res.tunnel.cloudflaredInstalled && !res.tunnel.running) {
-            void this.ensureTunnelStarted().catch(() => {
-                // Silent background warmup; errors surface when explicitly sending via Cloudflare
-            });
-        }
+        // Warm up Iroh QUIC helper in background for hybrid P2P
+        void Native.ensureIroh().then(iroh => {
+            if (iroh) this.setState({ iroh });
+        }).catch(() => { /* ignore */ });
     }
 
     destroy() {
@@ -480,7 +500,9 @@ class DiscordP2PController {
         if (updated && updated.provider === "webrtc" && old && this.seeder) {
             this.seeder.removeSource(old.token);
             await this.seeder.ensureConnected();
-            updated.url = this.seeder.buildShareUrl(settings.store.webrtcReceiverUrl, updated);
+            const iroh = this.state.iroh.running ? this.state.iroh : await Native.ensureIroh().catch(() => this.state.iroh);
+            if (iroh) this.setState({ iroh });
+            updated.url = this.seeder.buildShareUrl(settings.store.webrtcReceiverUrl, updated, iroh?.nodeId);
             const bridgeEntry = this.bridge.getFile(updated.id);
             this.seeder.addSource({
                 share: updated,
@@ -829,9 +851,14 @@ class DiscordP2PController {
                     this.bridge.registerFile(id, info.file);
                 }
             }
+            const irohState = this.state.iroh.running
+                ? this.state.iroh
+                : await Native.ensureIroh().catch(() => this.state.iroh);
+            if (irohState) this.setState({ iroh: irohState });
             const cleanWebrtcBase = webrtcBaseUrl.replace(/\/+$/, "");
             const webrtcSep = /\/p2p$/i.test(cleanWebrtcBase) ? "/" : "/";
-            const provisionalUrl = `${cleanWebrtcBase}${webrtcSep}#peer=${this.seeder!.getPeerId()}&key=${token}&name=${encodeURIComponent(info.filename)}&size=${info.size}`;
+            const irohParam = irohState?.nodeId ? `&iroh=${encodeURIComponent(irohState.nodeId)}` : "";
+            const provisionalUrl = `${cleanWebrtcBase}${webrtcSep}#peer=${this.seeder!.getPeerId()}&key=${token}&name=${encodeURIComponent(info.filename)}&size=${info.size}${irohParam}`;
             const record = await Native.createShareRecord({
                 id,
                 token,
@@ -851,7 +878,7 @@ class DiscordP2PController {
                 pin,
                 maxDownloads
             });
-            record.url = this.seeder!.buildShareUrl(webrtcBaseUrl, record);
+            record.url = this.seeder!.buildShareUrl(webrtcBaseUrl, record, irohState?.nodeId);
             this.seeder!.addSource({
                 share: record,
                 file: info.filePaths?.length || info.folderPath || info.webFolderEntries?.length ? undefined : info.file,
@@ -1041,6 +1068,9 @@ function migrateLegacyDefaultSettings() {
     }
     if ((settings.store.defaultMethod as string) === "litterbox") {
         settings.store.defaultMethod = "pomf2";
+    }
+    if ((settings.store.defaultMethod as string) === "cloudflare") {
+        settings.store.defaultMethod = "gofile";
     }
 }
 

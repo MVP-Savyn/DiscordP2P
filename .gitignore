@@ -4,6 +4,7 @@ Equicord/
 release-out/
 rust-standalone/target/
 rust-standalone/assets/
+iroh-helper/target/
 
 # Dependencies & build artifacts
 node_modules/

@@ -25,25 +25,25 @@ export const PROVIDER_META: Record<ShareProviderId, {
         maxBytes: 1024 * 1024 * 1024
     },
     gofile: {
-        label: "Gofile",
-        name: "Gofile",
-        limitText: "Sin límite estricto por archivo (anónimo; funciona con PC apagado)"
+        label: "GoFile",
+        name: "GoFile",
+        limitText: "Se borra 10 días tras la última descarga"
     },
     vikingfile: {
         label: "VikingFile",
         name: "VikingFile",
-        limitText: "Sin límite estricto por archivo (15 días tras última descarga; descarga multi-hilo)"
+        limitText: "Por si falla gofile, este borra los archivos 15 días tras la última descarga, tiene anuncios."
     },
     pomf2: {
-        label: "Pomf2 (Enlace directo)",
+        label: "Pomf2",
         name: "Pomf2",
-        limitText: "Máximo 1 GB por archivo (vídeo directo en el chat; sin anuncios)",
+        limitText: "Vídeos directos en el chat (con plugin también reproduce MKV)",
         maxBytes: 1024 * 1024 * 1024
     },
     webrtc: {
-        label: "WebRTC P2P Directo (Colchón)",
-        name: "WebRTC P2P Directo",
-        limitText: "Sin límite de tamaño (Aviso: expone tu IP; tu PC debe seguir encendido)"
+        label: "P2P",
+        name: "P2P",
+        limitText: "Se envía al instante, pero se pierde al cerrar discord. Úsalo con amigos, utiliza la ip pública."
     }
 };
 
@@ -52,17 +52,11 @@ export const settings = definePluginSettings({
         type: OptionType.SELECT,
         description: "Último método seleccionado (se usa automáticamente al enviar)",
         options: [
-            { label: "Túnel Cloudflare (0 €, oculta IP, descarga directa)", value: "cloudflare" as ShareProviderId, default: true },
-            { label: "Pomf2 (enlace directo hasta 1 GB)", value: "pomf2" as ShareProviderId },
-            { label: "Gofile (hosting gratuito)", value: "gofile" as ShareProviderId },
-            { label: "VikingFile (hosting gratuito, sin límite)", value: "vikingfile" as ShareProviderId },
-            { label: "WebRTC P2P Directo (colchón — expone IP)", value: "webrtc" as ShareProviderId }
+            { label: "GoFile (sin límite, 10 días)", value: "gofile" as ShareProviderId, default: true },
+            { label: "Pomf2 (hasta 1 GB, vídeo en el chat)", value: "pomf2" as ShareProviderId },
+            { label: "P2P (más rápido, instantáneo)", value: "webrtc" as ShareProviderId },
+            { label: "VikingFile (sin límite, 15 días)", value: "vikingfile" as ShareProviderId }
         ]
-    },
-    autoStartTunnel: {
-        type: OptionType.BOOLEAN,
-        description: "Iniciar Túnel Cloudflare en segundo plano al abrir Discord para envíos instantáneos",
-        default: true
     },
     autoInterceptOversized: {
         type: OptionType.BOOLEAN,
