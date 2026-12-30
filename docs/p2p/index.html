@@ -500,6 +500,10 @@
       };
 
       window.addEventListener("beforeunload", teardown);
+      window.addEventListener("focus", () => { void registerOwner(); });
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") void registerOwner();
+      });
 
       navigator.serviceWorker?.addEventListener("controllerchange", () => {
         void registerOwner();
@@ -580,13 +584,20 @@
       });
 
       const mountTunnelApp = async () => {
-        setStatus("Iniciando vista...", "ok");
+        setStatus("Cargando vista...", "ok");
         await ensureServiceWorker();
         const shareTok = encodeURIComponent(fileMeta.token || token);
         mounted = true;
         disconnectBanner.classList.remove("show");
-        document.body.classList.add("app-mounted");
+        let revealed = false;
+        const reveal = () => {
+          if (revealed) return;
+          revealed = true;
+          document.body.classList.add("app-mounted");
+        };
+        appFrame.onload = reveal;
         appFrame.src = `./app/watch/${shareTok}`;
+        setTimeout(reveal, 2500);
       };
 
       const startLegacyDownload = () => {
