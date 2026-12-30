@@ -1,4 +1,4 @@
-name: Build & Release Cross-Platform Installers
+name: Build & Release SuperCord Plugin Packages
 
 on:
   push:
@@ -25,19 +25,77 @@ jobs:
       - name: Install esbuild
         run: npm install --no-save esbuild
       - name: Build addon-dist bundle
-        run: node addon/build-addon.mjs
-      - name: Package DiscordP2P-Addon.zip
+        env:
+          DP2P_VERSION: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          mkdir -p release-out/zips
-          (cd release-out/bundles/addon-dist && zip -r ../../zips/DiscordP2P-Addon.zip .)
+          if [ -n "$INPUT_VERSION" ] && [ "$DP2P_VERSION" = "main" ]; then
+            export DP2P_VERSION="$INPUT_VERSION"
+          fi
+          node addon/build-addon.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: addon-dist
-          path: |
-            release-out/bundles/addon-dist
-            release-out/zips/DiscordP2P-Addon.zip
+          path: release-out/bundles/addon-dist
 
-  build-macos:
+  build-win-x64:
+    needs: build-addon
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: addon-dist
+          path: stage/addon-dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: iroh-helper
+      - name: Build DiscordP2P-Iroh.exe (win-x64)
+        working-directory: iroh-helper
+        run: cargo build --release
+      - name: Package DiscordP2P-win-x64.zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "stage/pkg/bin" | Out-Null
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+          Copy-Item -Recurse -Force "stage/addon-dist/*" "stage/pkg/"
+          Copy-Item -Force "iroh-helper/target/release/DiscordP2P-Iroh.exe" "stage/pkg/bin/DiscordP2P-Iroh.exe"
+          Compress-Archive -Path "stage/pkg/*" -DestinationPath "release-out/DiscordP2P-win-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-win-x64
+          path: release-out/DiscordP2P-win-x64.zip
+
+  build-linux-x64:
+    needs: build-addon
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: addon-dist
+          path: stage/addon-dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: iroh-helper
+      - name: Build DiscordP2P-Iroh (linux-x64)
+        working-directory: iroh-helper
+        run: cargo build --release
+      - name: Package DiscordP2P-linux-x64.zip
+        run: |
+          mkdir -p stage/pkg/bin release-out
+          cp -r stage/addon-dist/* stage/pkg/
+          cp iroh-helper/target/release/DiscordP2P-Iroh stage/pkg/bin/DiscordP2P-Iroh
+          chmod 755 stage/pkg/bin/DiscordP2P-Iroh
+          (cd stage/pkg && zip -r ../../release-out/DiscordP2P-linux-x64.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-linux-x64
+          path: release-out/DiscordP2P-linux-x64.zip
+
+  build-macos-universal:
     needs: build-addon
     runs-on: macos-latest
     steps:
@@ -45,56 +103,48 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: addon-dist
-          path: release-out
-      - name: Build macOS .pkg Installer
+          path: stage/addon-dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: iroh-helper
+      - name: Build DiscordP2P-Iroh (universal macOS)
+        working-directory: iroh-helper
         run: |
-          VER="${GITHUB_REF_NAME#v}"
-          VER="${VER:-${{ github.event.inputs.version || '2.6.0' }}}"
-          chmod +x installer/macos/build-macos-pkg.sh installer/macos/postinstall
-          ./installer/macos/build-macos-pkg.sh "$VER" "release-out/bundles/addon-dist"
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          lipo -create \
+            target/aarch64-apple-darwin/release/DiscordP2P-Iroh \
+            target/x86_64-apple-darwin/release/DiscordP2P-Iroh \
+            -output target/DiscordP2P-Iroh-universal
+          chmod 755 target/DiscordP2P-Iroh-universal
+      - name: Package DiscordP2P-macos-universal.zip
+        run: |
+          mkdir -p stage/pkg/bin release-out
+          cp -r stage/addon-dist/* stage/pkg/
+          cp iroh-helper/target/DiscordP2P-Iroh-universal stage/pkg/bin/DiscordP2P-Iroh
+          chmod 755 stage/pkg/bin/DiscordP2P-Iroh
+          (cd stage/pkg && zip -r ../../release-out/DiscordP2P-macos-universal.zip .)
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-installer
-          path: release-out/macos/DiscordP2P-macOS-Installer.pkg
-
-  build-linux:
-    needs: build-addon
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: addon-dist
-          path: release-out
-      - name: Install rpmbuild
-        run: sudo apt-get update && sudo apt-get install -y rpm
-      - name: Build Linux .deb and .rpm packages
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          VER="${VER:-${{ github.event.inputs.version || '2.6.0' }}}"
-          chmod +x installer/linux/build-linux-pkgs.sh installer/linux/install.sh
-          ./installer/linux/build-linux-pkgs.sh "$VER" "release-out/bundles/addon-dist"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-packages
-          path: |
-            release-out/linux/DiscordP2P-Linux.deb
-            release-out/linux/DiscordP2P-Linux.rpm
+          name: pkg-macos-universal
+          path: release-out/DiscordP2P-macos-universal.zip
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-addon, build-macos, build-linux]
+    needs: [build-win-x64, build-linux-x64, build-macos-universal]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Upload assets to GitHub Release
+      - name: Upload plugin packages to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: false
           files: |
-            artifacts/addon-dist/zips/DiscordP2P-Addon.zip
-            artifacts/macos-installer/DiscordP2P-macOS-Installer.pkg
-            artifacts/linux-packages/DiscordP2P-Linux.deb
-            artifacts/linux-packages/DiscordP2P-Linux.rpm
+            artifacts/pkg-win-x64/DiscordP2P-win-x64.zip
+            artifacts/pkg-linux-x64/DiscordP2P-linux-x64.zip
+            artifacts/pkg-macos-universal/DiscordP2P-macos-universal.zip

@@ -290,6 +290,26 @@ try {
 fs.copyFileSync(path.join(__dirname, "chain-loader.js"), path.join(outDir, "chain-loader.js"));
 fs.copyFileSync(path.join(__dirname, "addon-preload.js"), path.join(outDir, "addon-preload.js"));
 
+const rawVersion = (process.env.DP2P_VERSION || process.env.GITHUB_REF_NAME || "2.9.0").replace(/^v/i, "");
+const manifest = {
+    id: "DiscordP2P",
+    name: "DiscordP2P",
+    description: "Deja archivos o carpetas (.zip) en cola en el chat con PIN, autodestruccion, OpenSubtitles, GoFile, Pomf2, VikingFile y P2P hibrido (Iroh + WebRTC).",
+    repo: "MVP-Savyn/DiscordP2P",
+    version: rawVersion,
+    ipcPrefix: "DiscordP2P",
+    folderName: "src/userplugins/discordP2P",
+    entrypoints: {
+        native: "addon-native.cjs",
+        renderer: "addon-renderer.js",
+        css: "addon-renderer.css",
+        preload: "addon-preload.js"
+    },
+    csp: {},
+    bin: "bin"
+};
+fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+
 const files = fs.readdirSync(outDir);
 for (const f of files) {
     const sz = fs.statSync(path.join(outDir, f)).size;

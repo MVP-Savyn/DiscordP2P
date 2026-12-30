@@ -20,18 +20,22 @@ let irohStartPromise: Promise<IrohStatus> | null = null;
 
 export function findIrohBinaryPath(): string | null {
     const exeName = process.platform === "win32" ? "DiscordP2P-Iroh.exe" : "DiscordP2P-Iroh";
-    const candidates: string[] = [];
+    const candidates: string[] = [
+        // Prefer the sidecar bundled alongside this plugin version (e.g. SuperCord plugins/DiscordP2P/<ver>/bin/)
+        path.join(__dirname, "bin", exeName),
+        path.join(__dirname, exeName)
+    ];
     const localAppData = process.env.LOCALAPPDATA;
     if (localAppData) {
         candidates.push(path.join(localAppData, "DiscordP2P", "bin", exeName));
         candidates.push(path.join(localAppData, "DiscordP2P", "bundles", exeName));
     }
     try {
+        candidates.push(path.join(app.getPath("userData"), "DiscordP2P", "bin", exeName));
         candidates.push(path.join(app.getPath("userData"), "DiscordP2P", exeName));
     } catch {
         // ignore
     }
-    candidates.push(path.join(__dirname, exeName));
 
     for (const p of candidates) {
         try {
