@@ -97,6 +97,21 @@ export const settings = definePluginSettings({
         description: "Servidor WebSocket de señalización WebRTC",
         default: "wss://0.peerjs.com/peerjs"
     },
+    webrtcTurnUrl: {
+        type: OptionType.STRING,
+        description: "Servidor(es) TURN opcional(es) para redes con CGNAT o firewall estricto (separados por coma, ej: turn:host:3478,turns:host:5349)",
+        default: ""
+    },
+    webrtcTurnUsername: {
+        type: OptionType.STRING,
+        description: "Usuario TURN opcional (solo si tu servidor TURN lo requiere)",
+        default: ""
+    },
+    webrtcTurnCredential: {
+        type: OptionType.STRING,
+        description: "Clave/contraseña TURN opcional (solo se guarda en tu equipo, no se envía en el enlace)",
+        default: ""
+    },
     enableRichPresence: {
         type: OptionType.BOOLEAN,
         description: "Mostrar en tu perfil de Discord (Rich Presence) lo que estás viendo en el reproductor web",

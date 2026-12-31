@@ -9,11 +9,35 @@ const MAX_CONCURRENT_RANGES = 3;
 const MAX_CONCURRENT_HTTP = 16;
 const STATS_THROTTLE_MS = 250;
 const DEFAULT_SIGNALING_URL = "wss://0.peerjs.com/peerjs";
-const ICE_SERVERS: RTCIceServer[] = [
+const DISCONNECT_GRACE_MS = 12_000;
+const BASE_STUN_SERVERS: RTCIceServer[] = [
     { urls: "stun:stun.cloudflare.com:3478" },
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" }
 ];
+
+export interface WebRTCTurnConfig {
+    urls?: string;
+    username?: string;
+    credential?: string;
+}
+
+function buildIceServers(turnConfig?: WebRTCTurnConfig): RTCIceServer[] {
+    const servers: RTCIceServer[] = [...BASE_STUN_SERVERS];
+    const rawUrls = (turnConfig?.urls || "")
+        .split(/[\s,;]+/)
+        .map(s => s.trim())
+        .filter(s => /^turns?:/i.test(s));
+    if (rawUrls.length > 0) {
+        const entry: RTCIceServer = { urls: rawUrls.length === 1 ? rawUrls[0] : rawUrls };
+        const user = turnConfig?.username?.trim();
+        const cred = turnConfig?.credential?.trim();
+        if (user) entry.username = user;
+        if (cred) entry.credential = cred;
+        servers.push(entry);
+    }
+    return servers;
+}
 
 function waitForBufferLow(dc: RTCDataChannel, timeoutMs = 250): Promise<void> {
     if (dc.bufferedAmount <= MAX_BUFFERED_AMOUNT || dc.readyState !== "open") {
@@ -136,6 +160,7 @@ export class WebRTCSeeder {
     private peerId: string;
     private wsToken: string;
     private signalingUrl: string;
+    private turnConfig?: WebRTCTurnConfig;
     private sources = new Map<string, WebRTCShareSource>();
     private activePeers = new Map<string, RTCPeerConnection>();
     private pendingCandidates = new Map<string, RTCIceCandidateInit[]>();
@@ -144,11 +169,16 @@ export class WebRTCSeeder {
     private connected = false;
     private connectPromise: Promise<string> | null = null;
 
-    constructor(signalingUrl: string | undefined, onStats: StatsCallback) {
+    constructor(signalingUrl: string | undefined, onStats: StatsCallback, turnConfig?: WebRTCTurnConfig) {
         this.signalingUrl = (signalingUrl || DEFAULT_SIGNALING_URL).trim();
+        this.turnConfig = turnConfig;
         this.onStats = onStats;
         this.peerId = `dp2p_${randomId(14)}`;
         this.wsToken = randomId(12);
+    }
+
+    setTurnConfig(turnConfig?: WebRTCTurnConfig) {
+        this.turnConfig = turnConfig;
     }
 
     private emitStats(shareId: string, patch: Partial<Pick<ShareRecord, "activeDownloaders" | "bytesServed" | "downloadsCount">>, force = false) {
@@ -349,8 +379,21 @@ export class WebRTCSeeder {
         const key = `${remoteId}:${connId}`;
 
         if (msg.type === "OFFER") {
-            const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+            const pc = new RTCPeerConnection({ iceServers: buildIceServers(this.turnConfig) });
             this.activePeers.set(key, pc);
+            let disconnectTimer: number | null = null;
+            const clearDisconnectTimer = () => {
+                if (disconnectTimer !== null) {
+                    clearTimeout(disconnectTimer);
+                    disconnectTimer = null;
+                }
+            };
+            const closePeer = () => {
+                clearDisconnectTimer();
+                this.activePeers.delete(key);
+                this.pendingCandidates.delete(key);
+                try { pc.close(); } catch { /* ignore */ }
+            };
 
             pc.onicecandidate = ev => {
                 if (ev.candidate) {
@@ -367,10 +410,22 @@ export class WebRTCSeeder {
             };
 
             pc.onconnectionstatechange = () => {
-                if (["failed", "closed", "disconnected"].includes(pc.connectionState)) {
-                    this.activePeers.delete(key);
-                    this.pendingCandidates.delete(key);
-                    try { pc.close(); } catch { /* ignore */ }
+                const state = pc.connectionState;
+                if (state === "connected" || state === "connecting") {
+                    clearDisconnectTimer();
+                    return;
+                }
+                if (state === "disconnected") {
+                    clearDisconnectTimer();
+                    disconnectTimer = window.setTimeout(() => {
+                        if (["disconnected", "failed", "closed"].includes(pc.connectionState)) {
+                            closePeer();
+                        }
+                    }, DISCONNECT_GRACE_MS);
+                    return;
+                }
+                if (state === "failed" || state === "closed") {
+                    closePeer();
                 }
             };
 
@@ -974,7 +1029,8 @@ function buildSignalingWsUrl(baseUrl: string, peerId: string, wsToken: string): 
 
 export async function downloadWebRtcInDiscord(
     shareUrl: string,
-    onProgress?: (percent: number) => void
+    onProgress?: (percent: number) => void,
+    turnConfig?: WebRTCTurnConfig
 ): Promise<void> {
     const u = new URL(shareUrl);
     const params = new URLSearchParams(u.hash.startsWith("#") ? u.hash.slice(1) : u.search);
@@ -993,7 +1049,7 @@ export async function downloadWebRtcInDiscord(
     const connId = `dc_${randomId(10)}`;
 
     const ws = new WebSocket(buildSignalingWsUrl(sigBase, myId, wsToken));
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: buildIceServers(turnConfig) });
     const dc = pc.createDataChannel("discordp2p", { ordered: true });
     dc.binaryType = "arraybuffer";
 
@@ -1168,6 +1224,26 @@ export interface WebRtcInlineSession {
 
 const INLINE_LRU_MAX_BYTES = 16 * 1024 * 1024;
 const INLINE_POST_BATCH_BYTES = 256 * 1024;
+const DISCORDP2P_PEER_ID_RE = /^dp2p_[A-Za-z0-9_-]+$/;
+
+export function isDiscordP2pWebRtcUrl(url: string | URL): boolean {
+    try {
+        const u = typeof url === "string" ? new URL(url) : url;
+        if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+        const host = u.hostname.toLowerCase();
+        const isGithubPages = host === "github.io" || host.endsWith(".github.io");
+        const isCinemaCord = host.includes("cinemacord") || /^\/cinemacord(?:\/|$)/i.test(u.pathname);
+        if (isCinemaCord) return false;
+        if (isGithubPages && !/^\/discordp2p(?:\/|$)/i.test(u.pathname)) return false;
+        if (!u.hash.startsWith("#")) return false;
+        const params = new URLSearchParams(u.hash.slice(1));
+        const targetPeer = params.get("peer")?.trim() || "";
+        const token = params.get("key")?.trim() || "";
+        return DISCORDP2P_PEER_ID_RE.test(targetPeer) && token.length > 0;
+    } catch {
+        return false;
+    }
+}
 
 export function parseWebRtcShareUrl(shareUrl: string): {
     targetPeer: string;
@@ -1179,10 +1255,10 @@ export function parseWebRtcShareUrl(shareUrl: string): {
 } | null {
     try {
         const u = new URL(shareUrl);
-        const params = new URLSearchParams(u.hash.startsWith("#") ? u.hash.slice(1) : u.search);
-        const targetPeer = params.get("peer");
-        const token = params.get("key");
-        if (!targetPeer || !token) return null;
+        if (!isDiscordP2pWebRtcUrl(u)) return null;
+        const params = new URLSearchParams(u.hash.slice(1));
+        const targetPeer = params.get("peer")!.trim();
+        const token = params.get("key")!.trim();
         const irohNodeId = params.get("iroh")?.trim() || undefined;
         return {
             targetPeer,
@@ -1200,7 +1276,8 @@ export function parseWebRtcShareUrl(shareUrl: string): {
 export async function startWebRtcInlineProxy(
     shareUrl: string,
     createProxy: (meta: { filename: string; size: number; mimeType?: string; }) => Promise<{ streamId: string; url: string; baseUrl: string; }>,
-    onCloseProxy?: (streamId: string) => void
+    onCloseProxy?: (streamId: string) => void,
+    turnConfig?: WebRTCTurnConfig
 ): Promise<{ proxyUrl: string; session: WebRtcInlineSession; }> {
     const parsed = parseWebRtcShareUrl(shareUrl);
     if (!parsed) throw new Error("Enlace WebRTC inválido o incompleto.");
@@ -1210,7 +1287,7 @@ export async function startWebRtcInlineProxy(
     const connId = `dc_${randomId(10)}`;
 
     const ws = new WebSocket(buildSignalingWsUrl(parsed.signalingUrl, myId, wsToken));
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: buildIceServers(turnConfig) });
     const dc = pc.createDataChannel("discordp2p", { ordered: true });
     dc.binaryType = "arraybuffer";
 

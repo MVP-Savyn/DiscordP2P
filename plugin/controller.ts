@@ -130,10 +130,18 @@ class DiscordP2PController {
             submitBridgeChunk: (reqId, data) => Native.submitBridgeChunk(reqId, data),
             submitBridgeError: (reqId, message) => Native.submitBridgeError(reqId, message)
         });
-        this.seeder = new WebRTCSeeder(settings.store.webrtcSignalingUrl, (shareId, patch) => {
-            const next = this.state.shares.map(s => (s.id === shareId ? { ...s, ...patch } : s));
-            this.setState({ shares: next });
-        });
+        this.seeder = new WebRTCSeeder(
+            settings.store.webrtcSignalingUrl,
+            (shareId, patch) => {
+                const next = this.state.shares.map(s => (s.id === shareId ? { ...s, ...patch } : s));
+                this.setState({ shares: next });
+            },
+            {
+                urls: settings.store.webrtcTurnUrl,
+                username: settings.store.webrtcTurnUsername,
+                credential: settings.store.webrtcTurnCredential
+            }
+        );
 
         for (const share of res.shares) {
             if (share.provider === "webrtc" && (share.filePath || share.folderPath || share.filePaths?.length) && share.status === "active") {
@@ -732,6 +740,11 @@ class DiscordP2PController {
                     webrtcBaseUrl = auto.url;
                 }
                 this.seeder?.setSignalingUrl(settings.store.webrtcSignalingUrl);
+                this.seeder?.setTurnConfig({
+                    urls: settings.store.webrtcTurnUrl,
+                    username: settings.store.webrtcTurnUsername,
+                    credential: settings.store.webrtcTurnCredential
+                });
                 await this.seeder!.ensureConnected();
             }
         }

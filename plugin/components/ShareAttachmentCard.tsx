@@ -5,9 +5,17 @@ import { showToast, useEffect, useMemo, useRef, useState } from "@webpack/common
 
 import { type ChatUploadItem, useChatUpload } from "../chatUploads";
 import { controller, formatBytes, Native } from "../controller";
-import { FIXED_WEB_URL, PROVIDER_META } from "../settings";
+import { FIXED_WEB_URL, PROVIDER_META, settings } from "../settings";
 import type { ParsedShareCard, ShareProviderId, StreamQualityId, SubtitleOrigin } from "../types";
-import { downloadWebRtcInDiscord, parseWebRtcShareUrl, startWebRtcInlineProxy, type WebRtcInlineSession } from "../webrtc";
+import { downloadWebRtcInDiscord, isDiscordP2pWebRtcUrl, parseWebRtcShareUrl, startWebRtcInlineProxy, type WebRtcInlineSession, type WebRTCTurnConfig } from "../webrtc";
+
+function getOptionalTurnConfig(): WebRTCTurnConfig {
+    return {
+        urls: settings.store.webrtcTurnUrl,
+        username: settings.store.webrtcTurnUsername,
+        credential: settings.store.webrtcTurnCredential
+    };
+}
 
 function buildIrohLoopbackUrl(irohNodeId: string | undefined, token: string, targetPath: string): string | null {
     if (!irohNodeId) return null;
@@ -375,7 +383,13 @@ function detectProviderFromUrl(url: string): ShareProviderId | null {
     if (unwrapped.provider) return unwrapped.provider;
     try {
         const u = new URL(unwrapped.targetUrl);
-        if (u.hostname.endsWith(".trycloudflare.com") || u.pathname.startsWith("/dl/") || u.pathname.startsWith("/watch/")) {
+        if (u.protocol !== "https:" && u.protocol !== "http:") {
+            return null;
+        }
+        if (isDiscordP2pWebRtcUrl(u)) {
+            return "webrtc";
+        }
+        if (u.hostname.endsWith(".trycloudflare.com")) {
             return "cloudflare";
         }
         if (u.hostname === "litter.catbox.moe") {
@@ -390,8 +404,12 @@ function detectProviderFromUrl(url: string): ShareProviderId | null {
         if (u.hostname === "vikingfile.com" || u.hostname.endsWith(".vikingfile.com") || u.hostname === "vik1ngf1le.online" || u.hostname.endsWith(".vik1ngf1le.online")) {
             return "vikingfile";
         }
-        if (u.hash.includes("peer=") && u.hash.includes("key=")) {
-            return "webrtc";
+        // Only match custom Cloudflare named tunnel URLs (/dl/<token>/<file> or /watch/<token>/<file>),
+        // ignoring GitHub Pages and CinemaCord watch links.
+        const isGithubPages = u.hostname === "github.io" || u.hostname.endsWith(".github.io");
+        const isCinemaCord = /cinemacord/i.test(u.hostname) || /^\/cinemacord(?:\/|$)/i.test(u.pathname);
+        if (!isGithubPages && !isCinemaCord && /^\/(?:dl|watch)\/[A-Za-z0-9_-]{16,64}\/[^/?#]+$/.test(u.pathname)) {
+            return "cloudflare";
         }
     } catch {
         // ignore invalid URL
@@ -787,7 +805,8 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
             const { proxyUrl, session } = await startWebRtcInlineProxy(
                 card.url,
                 meta => Native.createP2pStreamProxy(meta),
-                streamId => { void Native.closeP2pStreamProxy(streamId); }
+                streamId => { void Native.closeP2pStreamProxy(streamId); },
+                getOptionalTurnConfig()
             );
             if (cancelled) {
                 session.close();
@@ -1615,7 +1634,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                         onClick={() => {
                             if (card.provider === "webrtc" && !localWebRtcCf) {
                                 showToast({ text: "Descargando por P2P..." });
-                                void downloadWebRtcInDiscord(card.url).then(() => {
+                                void downloadWebRtcInDiscord(card.url, undefined, getOptionalTurnConfig()).then(() => {
                                     showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
                                 }).catch((err: any) => {
                                     showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });
@@ -1664,7 +1683,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                         onClick={() => {
                             if (card.provider === "webrtc" && !localWebRtcCf) {
                                 showToast({ text: "Descargando por P2P..." });
-                                void downloadWebRtcInDiscord(card.url).then(() => {
+                                void downloadWebRtcInDiscord(card.url, undefined, getOptionalTurnConfig()).then(() => {
                                     showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
                                 }).catch((err: any) => {
                                     showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });
@@ -1701,7 +1720,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                         threads: 6
                     }).catch(() => {
                         showToast({ text: "Descargando por WebRTC..." });
-                        void downloadWebRtcInDiscord(card.url).then(() => {
+                        void downloadWebRtcInDiscord(card.url, undefined, getOptionalTurnConfig()).then(() => {
                             showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
                         }).catch((err: any) => {
                             showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });
@@ -1711,7 +1730,7 @@ function ShareCardItem({ card }: { card: ParsedShareCard; }) {
                 }
             }
             showToast({ text: "Descargando por P2P..." });
-            void downloadWebRtcInDiscord(card.url).then(() => {
+            void downloadWebRtcInDiscord(card.url, undefined, getOptionalTurnConfig()).then(() => {
                 showToast({ text: `Descarga completada: ${card.filename}`, variant: "success" });
             }).catch((err: any) => {
                 showToast({ text: err?.message || "Error descargando por P2P", variant: "critical" });

@@ -48,6 +48,22 @@ jobs:
           if (typeof m.name !== "string" || !m.name.trim()) throw new Error("Invalid manifest.name");
           if (typeof m.version !== "string" || /^v/i.test(m.version) || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(m.version)) throw new Error("Invalid manifest.version: " + m.version);
           if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("manifest.allowFrameEmbedding must be an array");
+          const emojiRe = /[\p{Extended_Pictographic}\u{FE0F}]/u;
+          if (!m.i18n || typeof m.i18n !== "object") throw new Error("manifest.i18n must be an object");
+          for (const lang of ["es", "en", "pt", "fr"]) {
+            const tr = m.i18n[lang];
+            if (!tr || typeof tr !== "object") throw new Error(`Missing manifest.i18n.${lang}`);
+            if (typeof tr.short !== "string" || !tr.short.trim()) throw new Error(`Invalid manifest.i18n.${lang}.short`);
+            if (typeof tr.summary !== "string" || !tr.summary.trim()) throw new Error(`Invalid manifest.i18n.${lang}.summary`);
+            if (!Array.isArray(tr.advantages) || tr.advantages.length === 0 || tr.advantages.some(a => typeof a !== "string" || !a.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.advantages`);
+            }
+            if (tr.disclaimer !== undefined && (typeof tr.disclaimer !== "string" || !tr.disclaimer.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.disclaimer`);
+            }
+            const texts = [tr.short, tr.summary, ...tr.advantages, ...(tr.disclaimer ? [tr.disclaimer] : [])];
+            if (texts.some(t => emojiRe.test(t))) throw new Error(`manifest.i18n.${lang} must not contain emojis`);
+          }
           if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("manifest.entrypoints must be an object");
           for (const [k, rel] of Object.entries(m.entrypoints)) {
             if (rel === null) continue;
@@ -123,6 +139,22 @@ jobs:
           if (m.ipcPrefix !== "DiscordP2P") throw new Error("Unexpected ipcPrefix: " + m.ipcPrefix);
           if (m.folderName !== "src/userplugins/discordP2P") throw new Error("Unexpected folderName: " + m.folderName);
           if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("allowFrameEmbedding must be an array");
+          const emojiRe = /[\p{Extended_Pictographic}\u{FE0F}]/u;
+          if (!m.i18n || typeof m.i18n !== "object") throw new Error("manifest.i18n must be an object");
+          for (const lang of ["es", "en", "pt", "fr"]) {
+            const tr = m.i18n[lang];
+            if (!tr || typeof tr !== "object") throw new Error(`Missing manifest.i18n.${lang}`);
+            if (typeof tr.short !== "string" || !tr.short.trim()) throw new Error(`Invalid manifest.i18n.${lang}.short`);
+            if (typeof tr.summary !== "string" || !tr.summary.trim()) throw new Error(`Invalid manifest.i18n.${lang}.summary`);
+            if (!Array.isArray(tr.advantages) || tr.advantages.length === 0 || tr.advantages.some(a => typeof a !== "string" || !a.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.advantages`);
+            }
+            if (tr.disclaimer !== undefined && (typeof tr.disclaimer !== "string" || !tr.disclaimer.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.disclaimer`);
+            }
+            const texts = [tr.short, tr.summary, ...tr.advantages, ...(tr.disclaimer ? [tr.disclaimer] : [])];
+            if (texts.some(t => emojiRe.test(t))) throw new Error(`manifest.i18n.${lang} must not contain emojis`);
+          }
           if (!Array.isArray(m.platforms) || !m.platforms.includes(process.env.PKG_PLATFORM)) throw new Error("Invalid platforms");
 
           const binDir = resolveInside(m.bin);
@@ -201,6 +233,22 @@ jobs:
           if (m.ipcPrefix !== "DiscordP2P") throw new Error("Unexpected ipcPrefix: " + m.ipcPrefix);
           if (m.folderName !== "src/userplugins/discordP2P") throw new Error("Unexpected folderName: " + m.folderName);
           if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("allowFrameEmbedding must be an array");
+          const emojiRe = /[\p{Extended_Pictographic}\u{FE0F}]/u;
+          if (!m.i18n || typeof m.i18n !== "object") throw new Error("manifest.i18n must be an object");
+          for (const lang of ["es", "en", "pt", "fr"]) {
+            const tr = m.i18n[lang];
+            if (!tr || typeof tr !== "object") throw new Error(`Missing manifest.i18n.${lang}`);
+            if (typeof tr.short !== "string" || !tr.short.trim()) throw new Error(`Invalid manifest.i18n.${lang}.short`);
+            if (typeof tr.summary !== "string" || !tr.summary.trim()) throw new Error(`Invalid manifest.i18n.${lang}.summary`);
+            if (!Array.isArray(tr.advantages) || tr.advantages.length === 0 || tr.advantages.some(a => typeof a !== "string" || !a.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.advantages`);
+            }
+            if (tr.disclaimer !== undefined && (typeof tr.disclaimer !== "string" || !tr.disclaimer.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.disclaimer`);
+            }
+            const texts = [tr.short, tr.summary, ...tr.advantages, ...(tr.disclaimer ? [tr.disclaimer] : [])];
+            if (texts.some(t => emojiRe.test(t))) throw new Error(`manifest.i18n.${lang} must not contain emojis`);
+          }
           if (!Array.isArray(m.platforms) || !m.platforms.includes(process.env.PKG_PLATFORM)) throw new Error("Invalid platforms");
 
           const binDir = resolveInside(m.bin);
@@ -289,6 +337,22 @@ jobs:
           if (m.ipcPrefix !== "DiscordP2P") throw new Error("Unexpected ipcPrefix: " + m.ipcPrefix);
           if (m.folderName !== "src/userplugins/discordP2P") throw new Error("Unexpected folderName: " + m.folderName);
           if (!Array.isArray(m.allowFrameEmbedding)) throw new Error("allowFrameEmbedding must be an array");
+          const emojiRe = /[\p{Extended_Pictographic}\u{FE0F}]/u;
+          if (!m.i18n || typeof m.i18n !== "object") throw new Error("manifest.i18n must be an object");
+          for (const lang of ["es", "en", "pt", "fr"]) {
+            const tr = m.i18n[lang];
+            if (!tr || typeof tr !== "object") throw new Error(`Missing manifest.i18n.${lang}`);
+            if (typeof tr.short !== "string" || !tr.short.trim()) throw new Error(`Invalid manifest.i18n.${lang}.short`);
+            if (typeof tr.summary !== "string" || !tr.summary.trim()) throw new Error(`Invalid manifest.i18n.${lang}.summary`);
+            if (!Array.isArray(tr.advantages) || tr.advantages.length === 0 || tr.advantages.some(a => typeof a !== "string" || !a.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.advantages`);
+            }
+            if (tr.disclaimer !== undefined && (typeof tr.disclaimer !== "string" || !tr.disclaimer.trim())) {
+              throw new Error(`Invalid manifest.i18n.${lang}.disclaimer`);
+            }
+            const texts = [tr.short, tr.summary, ...tr.advantages, ...(tr.disclaimer ? [tr.disclaimer] : [])];
+            if (texts.some(t => emojiRe.test(t))) throw new Error(`manifest.i18n.${lang} must not contain emojis`);
+          }
           if (!Array.isArray(m.platforms) || !m.platforms.includes(process.env.PKG_PLATFORM)) throw new Error("Invalid platforms");
 
           const binDir = resolveInside(m.bin);
