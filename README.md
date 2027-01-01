@@ -33,3 +33,9 @@ Funciona de **dos formas** desde el mismo instalador (registrado oficialmente en
   - **Salto automático de Intro / Outro**, **Modo de pantalla**, **Estadísticas de red** y botón **Reproductor nativo (`.m3u`)**.
 - **👥 Watch Together!:** sincronización bidireccional solo del tiempo, play/pausa y velocidad. Cada persona mantiene su propio audio, subtítulos, sincronía, volumen y modo de pantalla.
 - **🖼️ Rich Presence con TMDb + Avisos de actualización:** carátula oficial de TMDb, enlace a la web de DiscordP2P y aviso automático con botón **«Actualizar ahora»** cuando sale una nueva versión en GitHub Releases.
+
+---
+
+## Nota de desarrollo
+
+Este proyecto ha sido desarrollado mediante *vibecoding* asistido por IA ([Google Antigravity](https://antigravity.google/)), aplicando conocimientos informáticos y criterio técnico para cuidar la arquitectura, la seguridad y el buen rendimiento con bajo consumo de recursos.
