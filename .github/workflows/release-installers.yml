@@ -65,6 +65,23 @@ jobs:
             if (texts.some(t => emojiRe.test(t))) throw new Error(`manifest.i18n.${lang} must not contain emojis`);
           }
           if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("manifest.entrypoints must be an object");
+          if (typeof m.icon !== "string" || !m.icon || path.isAbsolute(m.icon) || m.icon.split(/[\\/]/).includes("..")) {
+            throw new Error(`Invalid manifest.icon path: ${m.icon}`);
+          }
+          const iconTarget = path.resolve(dir, m.icon);
+          if (!iconTarget.startsWith(dir + path.sep) || !fs.existsSync(iconTarget) || !fs.statSync(iconTarget).isFile()) {
+            throw new Error(`Missing manifest.icon file: ${m.icon}`);
+          }
+          const iconSize = fs.statSync(iconTarget).size;
+          if (iconSize <= 0 || iconSize > 64 * 1024) {
+            throw new Error(`manifest.icon must be <= 64 KB (got ${iconSize} bytes)`);
+          }
+          if (m.icon.toLowerCase().endsWith(".svg")) {
+            const svgText = fs.readFileSync(iconTarget, "utf8");
+            if (!svgText.includes("<svg") || emojiRe.test(svgText)) {
+              throw new Error("manifest.icon SVG is invalid or contains emojis");
+            }
+          }
           for (const [k, rel] of Object.entries(m.entrypoints)) {
             if (rel === null) continue;
             if (typeof rel !== "string" || !rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) {
@@ -163,6 +180,15 @@ jobs:
           if (!fs.existsSync(sidecarPath) || !fs.statSync(sidecarPath).isFile()) throw new Error("Missing sidecar binary: " + m.sidecarBinary);
 
           if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("Invalid entrypoints");
+          if (typeof m.icon !== "string" || !m.icon) throw new Error(`Invalid manifest.icon: ${m.icon}`);
+          const iconTarget = resolveInside(m.icon);
+          if (!fs.existsSync(iconTarget) || !fs.statSync(iconTarget).isFile()) throw new Error(`Missing icon file: ${m.icon}`);
+          const iconSize = fs.statSync(iconTarget).size;
+          if (iconSize <= 0 || iconSize > 64 * 1024) throw new Error(`manifest.icon must be <= 64 KB (got ${iconSize} bytes)`);
+          if (m.icon.toLowerCase().endsWith(".svg")) {
+            const svgText = fs.readFileSync(iconTarget, "utf8");
+            if (!svgText.includes("<svg") || emojiRe.test(svgText)) throw new Error("manifest.icon SVG is invalid or contains emojis");
+          }
           for (const [k, rel] of Object.entries(m.entrypoints)) {
             if (rel === null) continue;
             const target = resolveInside(rel);
@@ -257,6 +283,15 @@ jobs:
           if (!fs.existsSync(sidecarPath) || !fs.statSync(sidecarPath).isFile()) throw new Error("Missing sidecar binary: " + m.sidecarBinary);
 
           if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("Invalid entrypoints");
+          if (typeof m.icon !== "string" || !m.icon) throw new Error(`Invalid manifest.icon: ${m.icon}`);
+          const iconTarget = resolveInside(m.icon);
+          if (!fs.existsSync(iconTarget) || !fs.statSync(iconTarget).isFile()) throw new Error(`Missing icon file: ${m.icon}`);
+          const iconSize = fs.statSync(iconTarget).size;
+          if (iconSize <= 0 || iconSize > 64 * 1024) throw new Error(`manifest.icon must be <= 64 KB (got ${iconSize} bytes)`);
+          if (m.icon.toLowerCase().endsWith(".svg")) {
+            const svgText = fs.readFileSync(iconTarget, "utf8");
+            if (!svgText.includes("<svg") || emojiRe.test(svgText)) throw new Error("manifest.icon SVG is invalid or contains emojis");
+          }
           for (const [k, rel] of Object.entries(m.entrypoints)) {
             if (rel === null) continue;
             const target = resolveInside(rel);
@@ -361,6 +396,15 @@ jobs:
           if (!fs.existsSync(sidecarPath) || !fs.statSync(sidecarPath).isFile()) throw new Error("Missing sidecar binary: " + m.sidecarBinary);
 
           if (!m.entrypoints || typeof m.entrypoints !== "object") throw new Error("Invalid entrypoints");
+          if (typeof m.icon !== "string" || !m.icon) throw new Error(`Invalid manifest.icon: ${m.icon}`);
+          const iconTarget = resolveInside(m.icon);
+          if (!fs.existsSync(iconTarget) || !fs.statSync(iconTarget).isFile()) throw new Error(`Missing icon file: ${m.icon}`);
+          const iconSize = fs.statSync(iconTarget).size;
+          if (iconSize <= 0 || iconSize > 64 * 1024) throw new Error(`manifest.icon must be <= 64 KB (got ${iconSize} bytes)`);
+          if (m.icon.toLowerCase().endsWith(".svg")) {
+            const svgText = fs.readFileSync(iconTarget, "utf8");
+            if (!svgText.includes("<svg") || emojiRe.test(svgText)) throw new Error("manifest.icon SVG is invalid or contains emojis");
+          }
           for (const [k, rel] of Object.entries(m.entrypoints)) {
             if (rel === null) continue;
             const target = resolveInside(rel);

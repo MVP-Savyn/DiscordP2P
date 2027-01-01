@@ -290,6 +290,7 @@ try {
 
 fs.copyFileSync(path.join(__dirname, "chain-loader.js"), path.join(outDir, "chain-loader.js"));
 fs.copyFileSync(path.join(__dirname, "addon-preload.js"), path.join(outDir, "addon-preload.js"));
+fs.copyFileSync(path.join(__dirname, "icon.svg"), path.join(outDir, "icon.svg"));
 
 // Note: addon-renderer.css is automatically emitted by esbuild because plugin/index.tsx imports "./styles.css".
 const existingEntrypoint = filename => {
@@ -406,11 +407,30 @@ const manifest = {
     entrypoints,
     bin: "bin",
     sidecarBinary: null,
+    icon: "icon.svg",
     csp: {},
     allowFrameEmbedding: [],
     i18n
 };
 fs.writeFileSync(path.join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+
+if (typeof manifest.icon !== "string" || !manifest.icon || path.isAbsolute(manifest.icon) || manifest.icon.split(/[\\/]/).includes("..")) {
+    throw new Error(`Invalid manifest.icon path: "${manifest.icon}"`);
+}
+const iconFullPath = path.resolve(outDir, manifest.icon);
+if (!iconFullPath.startsWith(outDir + path.sep) || !fs.existsSync(iconFullPath) || !fs.statSync(iconFullPath).isFile()) {
+    throw new Error(`Missing manifest.icon file: "${manifest.icon}"`);
+}
+const iconBytes = fs.statSync(iconFullPath).size;
+if (iconBytes <= 0 || iconBytes > 64 * 1024) {
+    throw new Error(`manifest.icon must be between 1 byte and 64 KB (got ${iconBytes} bytes)`);
+}
+if (manifest.icon.toLowerCase().endsWith(".svg")) {
+    const iconText = fs.readFileSync(iconFullPath, "utf8");
+    if (!iconText.includes("<svg") || emojiRe.test(iconText)) {
+        throw new Error("manifest.icon SVG is invalid or contains emojis");
+    }
+}
 
 for (const [key, relPath] of Object.entries(manifest.entrypoints)) {
     if (relPath !== null) {
